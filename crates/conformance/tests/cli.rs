@@ -1,0 +1,290 @@
+//! Drives the built program against the stand-in.
+
+mod common;
+
+use std::process::{Command, Output};
+
+use common::{StandIn, closed_url};
+use serde_json::{Value, json};
+
+const TOKEN: &str = "tok-selftest-7f3a9c1e55d04b2a";
+
+fn command(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_geekofio-conformance"));
+    command.args(args).env("SELFTEST_TOKEN", TOKEN);
+    command
+}
+
+fn run(args: &[&str]) -> Output {
+    command(args).output().unwrap()
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[test]
+fn all_pass_exits_0() {
+    let server = StandIn::start();
+    let output = run(&[&server.url, "--selftest", "--filter", "selftest-pass"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    let out = text(&output.stdout);
+    assert!(out.contains("passed   selftest-pass"), "{out}");
+    assert!(!out.contains("selftest-fail"), "{out}");
+    assert!(
+        out.contains("selftest: 1 passed, 0 failed, 0 errored, 0 not run"),
+        "{out}"
+    );
+    let paths: Vec<String> = server.seen().into_iter().map(|s| s.path).collect();
+    assert_eq!(paths, ["/selftest/ok"]);
+}
+
+#[test]
+fn one_failure_exits_1_and_says_which_request() {
+    let server = StandIn::start();
+    let output = run(&[&server.url, "--selftest"]);
+    assert_eq!(code(&output), 1, "{output:?}");
+    let out = text(&output.stdout);
+    assert!(out.contains("passed   selftest-pass"), "{out}");
+    assert!(out.contains("FAILED   selftest-fail"), "{out}");
+    assert!(
+        out.contains("expected status 200, got 403 (GET /selftest/refused)"),
+        "{out}"
+    );
+    assert!(out.contains("says nothing about whether a gateway conforms"));
+}
+
+#[test]
+fn a_panicking_test_is_reported_and_its_message_is_not_printed() {
+    let server = StandIn::start();
+    let output = run(&[&server.url, "--selftest", "--verbose"]);
+    assert_eq!(code(&output), 1, "{output:?}");
+    let out = text(&output.stdout);
+    assert!(out.contains("ERRORED  selftest-panic"), "{out}");
+    assert!(out.contains("the test panicked"), "{out}");
+    let all = out + &text(&output.stderr);
+    assert!(all.contains("a panic was caught"), "{all}");
+    assert!(!all.contains("must not be printed"), "{all}");
+    assert!(all.contains(r#"body: {"echo":"","ok":false}"#), "{all}");
+}
+
+#[test]
+fn unreachable_exits_2_as_errored() {
+    let output = run(&[&closed_url(), "--selftest", "--format", "json"]);
+    assert_eq!(code(&output), 2, "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["summary"]["selftest"],
+        json!({"passed": 0, "failed": 0, "errored": 3, "notRun": 0})
+    );
+    assert_eq!(report["nothingChecked"], json!(["selftest"]));
+    assert_eq!(
+        report["tests"][0]["reason"],
+        "could not connect to the gateway: connection refused"
+    );
+}
+
+#[test]
+fn a_base_path_is_kept() {
+    let server = StandIn::start();
+    let url = format!("{}/base/", server.url);
+    let output = run(&[&url, "--selftest", "--filter", "selftest-pass"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert_eq!(server.seen()[0].path, "/base/selftest/ok");
+}
+
+#[test]
+fn json_has_its_documented_shape_and_repeats_byte_for_byte() {
+    let server = StandIn::start();
+    let args = [server.url.as_str(), "--selftest", "--format", "json"];
+    let first = run(&args);
+    let second = run(&args);
+    assert_eq!(code(&first), 1);
+    assert_eq!(first.stdout, second.stdout);
+
+    let basis = "none: this checks the runner, not the charter";
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "schemaVersion": 1,
+            "runner": {"name": "geekofio-conformance", "version": env!("CARGO_PKG_VERSION")},
+            "lists": ["selftest"],
+            "filter": [],
+            "tests": [
+                {
+                    "id": "selftest-pass", "list": "selftest",
+                    "title": "The stand-in answers ok", "basis": basis,
+                    "outcome": "passed", "reason": null, "request": null
+                },
+                {
+                    "id": "selftest-fail", "list": "selftest",
+                    "title": "The stand-in refuses, and the test expects ok", "basis": basis,
+                    "outcome": "failed", "reason": "expected status 200, got 403",
+                    "request": {"method": "GET", "path": "/selftest/refused"}
+                },
+                {
+                    "id": "selftest-panic", "list": "selftest",
+                    "title": "A test that panics is reported and the run goes on", "basis": basis,
+                    "outcome": "errored",
+                    "reason": "the test panicked; this is a bug in the runner", "request": null
+                }
+            ],
+            "summary": {"selftest": {"passed": 1, "failed": 1, "errored": 1, "notRun": 0}},
+            "nothingChecked": []
+        })
+    );
+}
+
+#[test]
+fn run_time_is_added_only_when_asked_for() {
+    let server = StandIn::start();
+    let args = [&server.url, "--selftest", "--format", "json", "--run-time"];
+    let report: Value = serde_json::from_slice(&run(&args).stdout).unwrap();
+    assert!(report["run"]["startedAtUnixSeconds"].as_u64().unwrap() > 1_700_000_000);
+    assert!(report["run"]["durationMillis"].is_u64());
+}
+
+#[test]
+fn a_value_typed_in_the_wrong_place_is_never_repeated() {
+    let server = StandIn::start();
+    let url = server.url.as_str();
+    let equals = format!("--token={TOKEN}");
+    let joined = format!("--selftest={TOKEN}");
+    // The token is a well-formed credential name, so it gets past the syntax check.
+    let unset = format!("{TOKEN}=NOT_SET_ANYWHERE");
+    let as_variable = format!("steward={TOKEN}");
+    let repeated = format!("{TOKEN}=SELFTEST_TOKEN");
+    let userinfo = format!("https://{TOKEN}@gateway.invalid");
+    let password = format!("https://user:{TOKEN}@gateway.invalid");
+    let query = format!("https://gateway.invalid/?token={TOKEN}");
+    let fragment = format!("https://gateway.invalid/#{TOKEN}");
+    let port = format!("https://gateway.invalid:{TOKEN}");
+    let scheme = format!("{TOKEN}://gateway.invalid");
+    let cases: &[&[&str]] = &[
+        &[url, "--credential", &unset],
+        &[url, "--credential", &as_variable],
+        &[url, "--credential", &repeated, "--credential", &repeated],
+        &[&userinfo],
+        &[&password],
+        &[&query],
+        &[&fragment],
+        &[&port],
+        &[&scheme],
+        &[url, "--credential", "steward", TOKEN],
+        &["--credential", "steward", TOKEN, url],
+        &[url, &equals],
+        &[url, &joined],
+        &[url, TOKEN],
+        &[TOKEN],
+        &[url, "--filter", TOKEN],
+        &[url, "--selftest", "--filter", TOKEN],
+        &[url, "--list", TOKEN],
+        &[url, "--format", TOKEN],
+        &[url, "--timeout", TOKEN],
+        &[url, "--verbose", "--credential", TOKEN],
+    ];
+    for args in cases {
+        let output = run(args);
+        let all = text(&output.stdout) + &text(&output.stderr);
+        assert_eq!(code(&output), 2, "{args:?} {all}");
+        assert!(all.starts_with("error: "), "{args:?} {all}");
+        assert!(!all.contains(&TOKEN[..12]), "{args:?} {all}");
+    }
+    assert!(server.seen().is_empty());
+}
+
+#[test]
+fn a_certificate_loading_error_does_not_quote_the_path() {
+    let marker = "marker-7f3a9c1e";
+    let output = command(&["https://127.0.0.1:1", "--selftest", "--verbose"])
+        .env("SSL_CERT_FILE", format!("/nonexistent/{marker}.pem"))
+        .env_remove("SSL_CERT_DIR")
+        .output()
+        .unwrap();
+    let all = text(&output.stdout) + &text(&output.stderr);
+    assert_eq!(code(&output), 2, "{all}");
+    assert!(all.contains("could not load any root certificate"), "{all}");
+    assert!(!all.contains(marker), "{all}");
+}
+
+#[test]
+fn requests_name_only_the_program_and_version() {
+    let server = StandIn::start();
+    run(&[&server.url, "--selftest"]);
+    let agent = concat!("geekofio-conformance/", env!("CARGO_PKG_VERSION"));
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|s| s.user_agent.as_deref() == Some(agent)));
+    assert!(seen.iter().all(|s| s.authorization.is_none()));
+}
+
+#[test]
+fn usage_errors_exit_2_without_contacting_anything() {
+    let server = StandIn::start();
+    let url = server.url.as_str();
+    let cases: &[(&[&str], &str)] = &[
+        (&[url], "nothing was checked"),
+        (&[url, "--list", "both"], "nothing was checked"),
+        (&[url, "--selftest", "--filter", "nope"], "--filter value"),
+        (
+            &[url, "--selftest", "--list", "core"],
+            "cannot be used with",
+        ),
+        (
+            &[url, "--selftest", "--credential", "a=SELFTEST_TOKEN"],
+            "cannot be used with",
+        ),
+        (&[url, "--list", "core", "--list", "core"], "is given twice"),
+        (&[], "base URL is missing"),
+        (&[url, "--selftest", "--timeout", "0"], "--timeout"),
+        (&["gateway.invalid", "--selftest"], "base URL"),
+        (&[url, "--credential", TOKEN], "NAME=VARIABLE"),
+        (&[url, "--credential", "a=NOT_SET_ANYWHERE"], "not set"),
+        (
+            &[
+                "http://gateway.invalid",
+                "--credential",
+                "steward=SELFTEST_TOKEN",
+            ],
+            "use https",
+        ),
+    ];
+    for (args, expected) in cases {
+        let output = run(args);
+        let err = text(&output.stderr);
+        assert_eq!(code(&output), 2, "{args:?} {err}");
+        assert!(err.contains(expected), "{args:?} {err}");
+        assert!(!err.contains(TOKEN), "{err}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(server.seen().is_empty());
+}
+
+#[test]
+fn help_names_every_flag_and_the_exit_status() {
+    let output = run(&["--help"]);
+    assert_eq!(code(&output), 0);
+    let help = text(&output.stdout);
+    for part in [
+        "<BASE_URL>",
+        "--credential <NAME=VARIABLE>",
+        "--list",
+        "--selftest",
+        "--filter <ID>",
+        "--format",
+        "--timeout <SECONDS>",
+        "--run-time",
+        "--verbose",
+        "Exit status",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "take no credential",
+    ] {
+        assert!(help.contains(part), "{part} missing from {help}");
+    }
+}

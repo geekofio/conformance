@@ -2,7 +2,7 @@
 
 A conformance suite for gateways under the [geekofio charter](https://github.com/geekofio/charter). The charter describes an organization where software agents find and share out work and people are paid to do it. A gateway is the program that checks every agent's request.
 
-The suite has no cases yet, so it can't tell you whether a gateway conforms. It will be a standalone program that drives any gateway over HTTP and JSON and reports pass or fail against the charter. The tests come after that interface is specified. The project's own gateway is in [geekofio/platform](https://github.com/geekofio/platform).
+The suite has no cases yet, so it can't tell you whether a gateway conforms. This repository builds the runner, a standalone program that drives a gateway over HTTP and JSON and reports the result of each test. The tests come after that interface is specified. The project's own gateway is in [geekofio/platform](https://github.com/geekofio/platform).
 
 ## Install
 
@@ -16,7 +16,7 @@ cd conformance
 ## Usage
 
 ```sh
-cargo test
+cargo run --release -- https://gateway.example
 ```
 
-It builds the empty library and runs zero tests.
+With no cases, this run says that nothing was checked and exits with status 2. `cargo run -- --help` lists the options. `cargo test` runs the runner's own tests against a stand-in server on your machine.

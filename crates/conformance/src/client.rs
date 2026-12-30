@@ -1,0 +1,262 @@
+use std::error::Error as StdError;
+use std::fmt;
+use std::io;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::Bytes;
+use hyper::{Request, Uri};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
+
+const MAX_BODY_BYTES: usize = 1 << 20;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BaseUrlError {
+    Invalid,
+    UserInfo,
+}
+
+impl fmt::Display for BaseUrlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            BaseUrlError::Invalid => {
+                "the base URL must be http:// or https://, a host, and at most a path"
+            }
+            BaseUrlError::UserInfo => {
+                "the base URL must not hold a user name or password; use --credential"
+            }
+        })
+    }
+}
+
+impl StdError for BaseUrlError {}
+
+/// Where the gateway listens, with no trailing slash.
+#[derive(Debug, Clone)]
+pub struct BaseUrl {
+    text: String,
+    https: bool,
+    loopback: bool,
+}
+
+impl BaseUrl {
+    pub fn parse(input: &str) -> Result<Self, BaseUrlError> {
+        if input.contains(['?', '#']) {
+            return Err(BaseUrlError::Invalid);
+        }
+        let uri: Uri = input.parse().map_err(|_| BaseUrlError::Invalid)?;
+        let https = match uri.scheme_str() {
+            Some("https") => true,
+            Some("http") => false,
+            _ => return Err(BaseUrlError::Invalid),
+        };
+        let authority = uri.authority().ok_or(BaseUrlError::Invalid)?.as_str();
+        if authority.contains('@') {
+            return Err(BaseUrlError::UserInfo);
+        }
+        let host = uri.host().filter(|h| !h.is_empty());
+        let host = host.ok_or(BaseUrlError::Invalid)?;
+        // The URL type takes any port text, and connects to the default port if it is no u16.
+        let port = authority.strip_prefix(host).ok_or(BaseUrlError::Invalid)?;
+        let port_ok = port.is_empty()
+            || port.strip_prefix(':').is_some_and(|digits| {
+                digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok()
+            });
+        if !port_ok {
+            return Err(BaseUrlError::Invalid);
+        }
+        let loopback = host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        let scheme = if https { "https" } else { "http" };
+        let path = uri.path().trim_end_matches('/');
+        Ok(BaseUrl {
+            text: format!("{scheme}://{authority}{path}"),
+            https,
+            loopback,
+        })
+    }
+
+    /// Whether a token sent here crosses a network unencrypted.
+    pub(crate) fn exposes_tokens(&self) -> bool {
+        !self.https && !self.loopback
+    }
+}
+
+/// An HTTP/1.1 client that follows no redirects and reads no proxy settings.
+pub(crate) struct HttpClient {
+    inner: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    base: BaseUrl,
+    timeout: Duration,
+}
+
+impl HttpClient {
+    pub(crate) fn new(base: BaseUrl, timeout: Duration) -> Result<Self, String> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let builder = HttpsConnectorBuilder::new();
+        let builder = if base.https {
+            builder
+                .with_provider_and_native_roots(provider.clone())
+                // The error itself quotes the paths in SSL_CERT_FILE and SSL_CERT_DIR.
+                .map_err(|_| {
+                    "could not load any root certificate; check SSL_CERT_FILE and SSL_CERT_DIR \
+                     if they are set"
+                })?
+        } else {
+            let tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .map_err(|e| format!("could not set up TLS: {e}"))?
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth();
+            builder.with_tls_config(tls)
+        };
+        let connector = builder.https_or_http().enable_http1().build();
+        let inner = Client::builder(TokioExecutor::new())
+            .pool_max_idle_per_host(0)
+            .build(connector);
+        Ok(HttpClient {
+            inner,
+            provider,
+            base,
+            timeout,
+        })
+    }
+
+    pub(crate) fn random(&self, bytes: &mut [u8]) -> bool {
+        self.provider.secure_random.fill(bytes).is_ok()
+    }
+
+    /// Sends one request to `path` under the base URL. The error names no host.
+    pub(crate) async fn send(
+        &self,
+        request: hyper::http::request::Builder,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), String> {
+        if !path.starts_with('/') {
+            return Err("the test asked for a path that does not start with `/`".into());
+        }
+        let request: Request<Full<Bytes>> = request
+            .uri(format!("{}{path}", self.base.text))
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|_| "the test built a request that cannot be sent".to_owned())?;
+        let exchange = async {
+            let response = self.inner.request(request).await.map_err(|e| {
+                let stage = if e.is_connect() {
+                    "could not connect to the gateway"
+                } else {
+                    "the request to the gateway failed"
+                };
+                format!("{stage}{}", cause(&e))
+            })?;
+            let status = response.status().as_u16();
+            let body = Limited::new(response.into_body(), MAX_BODY_BYTES)
+                .collect()
+                .await
+                .map_err(|e| {
+                    if e.is::<LengthLimitError>() {
+                        format!("the response body is over {MAX_BODY_BYTES} bytes")
+                    } else {
+                        "the response body could not be read".to_owned()
+                    }
+                })?;
+            Ok((status, body.to_bytes().to_vec()))
+        };
+        match tokio::time::timeout(self.timeout, exchange).await {
+            Ok(result) => result,
+            Err(_) => Err(format!(
+                "no complete answer within {} s",
+                self.timeout.as_secs_f64()
+            )),
+        }
+    }
+}
+
+/// A short cause that is the same on every run. Raw TLS messages can name the host.
+fn cause(error: &(dyn StdError + 'static)) -> String {
+    let mut next = Some(error);
+    while let Some(current) = next {
+        if let Some(io) = current.downcast_ref::<io::Error>() {
+            let tls = io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>());
+            return match tls {
+                Some(rustls::Error::InvalidCertificate(_)) => {
+                    ": the certificate was not accepted".to_owned()
+                }
+                Some(_) => ": the TLS handshake failed".to_owned(),
+                None if io.kind() == io::ErrorKind::Other => String::new(),
+                None => format!(": {}", io.kind()),
+            };
+        }
+        next = current.source();
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_a_host_and_an_optional_path() {
+        let url = BaseUrl::parse("https://gateway.invalid:8443/api/").unwrap();
+        assert_eq!(url.text, "https://gateway.invalid:8443/api");
+        assert!(!url.exposes_tokens());
+    }
+
+    #[test]
+    fn knows_when_a_token_would_cross_the_network_in_the_clear() {
+        for local in ["http://127.0.0.1:1", "http://[::1]:1", "http://localhost"] {
+            assert!(!BaseUrl::parse(local).unwrap().exposes_tokens(), "{local}");
+        }
+        for remote in ["http://10.0.0.1", "http://localhost.invalid"] {
+            assert!(BaseUrl::parse(remote).unwrap().exposes_tokens(), "{remote}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_port_that_would_be_replaced_by_the_default() {
+        for bad in [
+            "https://x:65536",
+            "https://x:99999/api",
+            "http://[::1]:70000",
+            "http://127.0.0.1:",
+            "http://x:+80",
+            "http://x:8o",
+        ] {
+            assert_eq!(
+                BaseUrl::parse(bad).unwrap_err(),
+                BaseUrlError::Invalid,
+                "{bad}"
+            );
+        }
+        for good in ["https://x:65535", "http://[::1]:80", "http://[::1]"] {
+            assert!(BaseUrl::parse(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_use() {
+        for bad in [
+            "gateway.invalid",
+            "ftp://x",
+            "http://x?a=1",
+            "http://x#f",
+            "",
+        ] {
+            assert_eq!(BaseUrl::parse(bad).unwrap_err(), BaseUrlError::Invalid);
+        }
+        assert_eq!(
+            BaseUrl::parse("https://user:pw@gateway.invalid").unwrap_err(),
+            BaseUrlError::UserInfo
+        );
+    }
+}
