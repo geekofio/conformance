@@ -2,10 +2,9 @@
 
 mod common;
 
-use std::net::TcpListener;
 use std::process::{Command, Output};
 
-use common::StandIn;
+use common::{StandIn, closed_url};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "tok-selftest-7f3a9c1e55d04b2a";
@@ -26,12 +25,6 @@ fn code(output: &Output) -> i32 {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-/// A port that was free a moment ago and has no listener.
-fn closed_url() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}", listener.local_addr().unwrap())
 }
 
 #[test]

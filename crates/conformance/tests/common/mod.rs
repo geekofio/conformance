@@ -27,15 +27,16 @@ fn escaped(text: &str) -> String {
 }
 
 fn percent(text: &str) -> String {
-    text.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
+    text.replace(' ', "%20")
+        .replace('/', "%2F")
+        .replace('&', "%26")
+        .replace('<', "%3C")
+}
+
+/// A port that was free a moment ago and has no listener.
+pub fn closed_url() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", listener.local_addr().unwrap())
 }
 
 #[derive(Debug, Clone)]

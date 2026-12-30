@@ -3,11 +3,10 @@
 mod common;
 
 use std::cell::RefCell;
-use std::net::TcpListener;
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{ISSUED, StandIn};
+use common::{ISSUED, StandIn, closed_url};
 use geekofio_conformance::{
     BaseUrl, Config, Context, Credentials, List, Outcome, Registry, Status, Test, TestFn,
     TestFuture, run,
@@ -102,10 +101,7 @@ async fn an_echoed_credential_is_redacted_however_it_is_written() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_request_does_not_print_the_credential() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let (outcome, all) = everything(refused, &url).await;
+    let (outcome, all) = everything(refused, &closed_url()).await;
     assert_eq!(outcome, Outcome::Errored);
     assert!(all.contains("could not connect"), "{all}");
     assert_token_absent(&all);
