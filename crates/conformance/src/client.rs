@@ -13,7 +13,10 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
-const MAX_BODY_BYTES: usize = 1 << 20;
+/// The most read of an answer unless a call sets its own limit.
+pub(crate) const MAX_BODY_BYTES: usize = 1 << 20;
+/// The most a call may set.
+pub(crate) const MAX_BODY_CEILING: usize = 16 << 20;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum BaseUrlError {
@@ -37,7 +40,7 @@ impl fmt::Display for BaseUrlError {
 impl StdError for BaseUrlError {}
 
 /// Where the gateway listens, with no trailing slash.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseUrl {
     text: String,
     https: bool,
@@ -135,12 +138,18 @@ impl HttpClient {
         self.provider.secure_random.fill(bytes).is_ok()
     }
 
-    /// Sends one request to `path` under the base URL. The error names no host.
+    pub(crate) fn exposes_tokens(&self) -> bool {
+        self.base.exposes_tokens()
+    }
+
+    /// Sends one request to `path` under the base URL, and reads at most `limit` bytes of the
+    /// answer. The error names no host.
     pub(crate) async fn send(
         &self,
         request: hyper::http::request::Builder,
         path: &str,
         body: Vec<u8>,
+        limit: usize,
     ) -> Result<(u16, Vec<u8>), String> {
         if !path.starts_with('/') {
             return Err("the test asked for a path that does not start with `/`".into());
@@ -159,12 +168,12 @@ impl HttpClient {
                 format!("{stage}{}", cause(&e))
             })?;
             let status = response.status().as_u16();
-            let body = Limited::new(response.into_body(), MAX_BODY_BYTES)
+            let body = Limited::new(response.into_body(), limit)
                 .collect()
                 .await
                 .map_err(|e| {
                     if e.is::<LengthLimitError>() {
-                        format!("the response body is over {MAX_BODY_BYTES} bytes")
+                        format!("the response body is over {limit} bytes")
                     } else {
                         "the response body could not be read".to_owned()
                     }

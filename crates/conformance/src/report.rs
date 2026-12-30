@@ -2,24 +2,26 @@
 //!
 //! ```json
 //! {
-//!   "schemaVersion": 1,
+//!   "schemaVersion": 2,
 //!   "runner": {"name": "geekofio-conformance", "version": "0.1.0"},
-//!   "lists": ["core"],
+//!   "lists": ["core", "interface"],
 //!   "filter": [],
 //!   "run": {"startedAtUnixSeconds": 0, "durationMillis": 0},
 //!   "tests": [{
 //!     "id": "", "list": "core", "title": "", "basis": "",
-//!     "outcome": "passed | failed | errored | notRun",
+//!     "outcome": "passed | failed | errored | notBuilt | notRun",
 //!     "reason": null,
 //!     "request": {"method": "GET", "path": "/"}
 //!   }],
-//!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notRun": 0}},
+//!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notBuilt": 0, "notRun": 0}},
 //!   "nothingChecked": ["core"]
 //! }
 //! ```
 //!
 //! `run` is there only with --run-time. `reason` and `request` are null when there is none.
 //! `nothingChecked` names each selected list in which no test passed or failed.
+//!
+//! Version 2 adds the `interface` list, the `notBuilt` outcome and the `notBuilt` count.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -28,7 +30,7 @@ use serde::Serialize;
 
 use crate::model::{List, RequestLine};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +38,8 @@ pub enum Outcome {
     Passed,
     Failed,
     Errored,
+    /// The gateway has not built what the test needs, so it is not judged.
+    NotBuilt,
     NotRun,
 }
 
@@ -56,6 +60,7 @@ pub struct Counts {
     pub passed: usize,
     pub failed: usize,
     pub errored: usize,
+    pub not_built: usize,
     pub not_run: usize,
 }
 
@@ -96,6 +101,7 @@ impl Report {
                 Outcome::Passed => counts.passed += 1,
                 Outcome::Failed => counts.failed += 1,
                 Outcome::Errored => counts.errored += 1,
+                Outcome::NotBuilt => counts.not_built += 1,
                 Outcome::NotRun => counts.not_run += 1,
             }
         }
@@ -120,7 +126,7 @@ impl Report {
     }
 
     /// 1 if a test failed, else 2 if one could not be judged or a list had nothing checked,
-    /// else 0.
+    /// else 0. A test that is not built or not run is neither a failure nor checked.
     pub fn exit_code(&self) -> u8 {
         if self.summary.values().any(|c| c.failed > 0) {
             1
@@ -143,9 +149,10 @@ impl Report {
                 Outcome::Passed => "passed",
                 Outcome::Failed => "FAILED",
                 Outcome::Errored => "ERRORED",
+                Outcome::NotBuilt => "not built",
                 Outcome::NotRun => "not run",
             };
-            let _ = write!(out, "{label:<8} {}  {}", test.id, test.title);
+            let _ = write!(out, "{label:<9} {}  {}", test.id, test.title);
             if let Some(reason) = &test.reason {
                 let _ = write!(out, ": {reason}");
             }
@@ -158,11 +165,12 @@ impl Report {
         for (list, c) in &self.summary {
             let _ = writeln!(
                 out,
-                "{}: {} passed, {} failed, {} errored, {} not run",
+                "{}: {} passed, {} failed, {} errored, {} not built, {} not run",
                 list.name(),
                 c.passed,
                 c.failed,
                 c.errored,
+                c.not_built,
                 c.not_run
             );
         }

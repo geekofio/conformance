@@ -6,6 +6,7 @@ use std::pin::Pin;
 use serde::Serialize;
 
 use crate::context::Context;
+use crate::credentials::Role;
 
 pub type TestFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Stop>> + 'a>>;
 pub type TestFn = for<'a> fn(&'a Context<'a>) -> TestFuture<'a>;
@@ -14,6 +15,7 @@ pub type TestFn = for<'a> fn(&'a Context<'a>) -> TestFuture<'a>;
 #[serde(rename_all = "lowercase")]
 pub enum List {
     Core,
+    Interface,
     Reference,
     /// Proves the runner against a stand-in server and says nothing about a gateway.
     Selftest,
@@ -23,10 +25,20 @@ impl List {
     pub fn name(self) -> &'static str {
         match self {
             List::Core => "core",
+            List::Interface => "interface",
             List::Reference => "reference",
             List::Selftest => "selftest",
         }
     }
+}
+
+/// What a test may do to the gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Sends only GET and HEAD. Anything else is refused before it leaves.
+    ReadOnly,
+    /// Runs only against a gateway that says it is a test instance.
+    Writes,
 }
 
 pub enum Status {
@@ -40,6 +52,9 @@ pub struct Test {
     pub title: &'static str,
     /// The charter sentence or section the test rests on.
     pub basis: &'static str,
+    pub effect: Effect,
+    /// The credentials the test uses. It is not run unless all are given.
+    pub needs: &'static [Role],
     pub status: Status,
 }
 
@@ -72,9 +87,6 @@ impl Registry {
     }
 
     /// Every test the program ships.
-    ///
-    /// No test covers a TLS connection yet, and one is required before the first real case is
-    /// added here.
     pub fn standard() -> Result<Self, RegistryError> {
         Registry::new(crate::selftest::tests())
     }
@@ -94,6 +106,7 @@ pub struct RequestLine {
 pub(crate) enum StopKind {
     Failed,
     Errored,
+    NotBuilt,
 }
 
 /// Why a test did not pass.
@@ -105,22 +118,30 @@ pub struct Stop {
 }
 
 impl Stop {
-    /// The gateway answered, and the answer is wrong.
-    pub fn failed(reason: impl Into<String>) -> Self {
+    fn new(kind: StopKind, reason: impl Into<String>) -> Self {
         Stop {
-            kind: StopKind::Failed,
+            kind,
             reason: reason.into(),
             request: None,
         }
     }
 
+    /// The gateway answered, and the answer is wrong.
+    pub fn failed(reason: impl Into<String>) -> Self {
+        Stop::new(StopKind::Failed, reason)
+    }
+
     /// The test could not tell whether the gateway is right or wrong.
     pub fn errored(reason: impl Into<String>) -> Self {
-        Stop {
-            kind: StopKind::Errored,
-            reason: reason.into(),
-            request: None,
-        }
+        Stop::new(StopKind::Errored, reason)
+    }
+
+    /// The gateway says it has not built what was asked for, so there is nothing to judge.
+    pub(crate) fn not_built() -> Self {
+        Stop::new(
+            StopKind::NotBuilt,
+            "the gateway answered `no_executor`: it has not built this",
+        )
     }
 
     pub fn at(mut self, request: &RequestLine) -> Self {

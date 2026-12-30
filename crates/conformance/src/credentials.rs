@@ -4,6 +4,28 @@ use std::fmt;
 /// A shorter value would redact ordinary words out of every report.
 const MIN_SECRET_LEN: usize = 8;
 
+/// Who a supplied token belongs to. Agents' tokens are not supplied: a test has them issued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Steward,
+    /// The holder of the lease, who may be the steward.
+    LeaseHolder,
+    /// A person who holds a role and is neither of the others.
+    RoleHolder,
+}
+
+impl Role {
+    const ALL: [Role; 3] = [Role::Steward, Role::LeaseHolder, Role::RoleHolder];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Steward => "steward",
+            Role::LeaseHolder => "lease-holder",
+            Role::RoleHolder => "role-holder",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Secret(String);
 
@@ -28,6 +50,7 @@ impl fmt::Debug for Secret {
 #[derive(Debug, PartialEq, Eq)]
 pub enum CredentialError {
     Syntax(usize),
+    UnknownName(usize),
     Duplicate(usize),
     Unset(usize),
     Unusable(usize),
@@ -36,6 +59,7 @@ pub enum CredentialError {
 impl fmt::Display for CredentialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (CredentialError::Syntax(position)
+        | CredentialError::UnknownName(position)
         | CredentialError::Duplicate(position)
         | CredentialError::Unset(position)
         | CredentialError::Unusable(position)) = self;
@@ -47,9 +71,11 @@ impl fmt::Display for CredentialError {
         }
         match self {
             CredentialError::Syntax(_) => f.write_str(
-                " is not NAME=VARIABLE: a name in lowercase letters, digits and `-`, then the \
-                 environment variable that holds the value",
+                " is not NAME=VARIABLE: a role, then the environment variable that holds its token",
             ),
+            CredentialError::UnknownName(_) => {
+                f.write_str(": the name is not steward, lease-holder or role-holder")
+            }
             CredentialError::Duplicate(_) => f.write_str(" repeats an earlier name"),
             CredentialError::Unset(_) => {
                 f.write_str(": the environment variable it names is not set or is empty")
@@ -66,9 +92,7 @@ impl fmt::Display for CredentialError {
 impl std::error::Error for CredentialError {}
 
 #[derive(Default)]
-pub struct Credentials(BTreeMap<String, Secret>);
-
-// The names are text the user typed.
+pub struct Credentials(BTreeMap<Role, Secret>);
 impl fmt::Debug for Credentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Credentials([redacted])")
@@ -86,14 +110,13 @@ impl Credentials {
             let (name, variable) = spec
                 .split_once('=')
                 .ok_or(CredentialError::Syntax(position))?;
-            let name_ok = !name.is_empty()
-                && name.len() <= 32
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !name_ok || variable.is_empty() || variable.contains('=') {
+            if variable.is_empty() || variable.contains('=') {
                 return Err(CredentialError::Syntax(position));
             }
+            let role = Role::ALL
+                .into_iter()
+                .find(|role| role.name() == name)
+                .ok_or(CredentialError::UnknownName(position))?;
             let value = lookup(variable).unwrap_or_default();
             let value = value.trim();
             if value.is_empty() {
@@ -102,15 +125,15 @@ impl Credentials {
             if value.len() < MIN_SECRET_LEN || !value.bytes().all(|b| b.is_ascii_graphic()) {
                 return Err(CredentialError::Unusable(position));
             }
-            if found.insert(name.to_owned(), Secret::new(value)).is_some() {
+            if found.insert(role, Secret::new(value)).is_some() {
                 return Err(CredentialError::Duplicate(position));
             }
         }
         Ok(Credentials(found))
     }
 
-    pub fn get(&self, name: &str) -> Option<&Secret> {
-        self.0.get(name)
+    pub fn get(&self, role: Role) -> Option<&Secret> {
+        self.0.get(&role)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -147,20 +170,28 @@ mod tests {
 
     #[test]
     fn refuses_unset_short_and_repeated_credentials() {
-        assert_eq!(load("a=V", None).unwrap_err(), CredentialError::Unset(1));
         assert_eq!(
-            load("a=V", Some("short")).unwrap_err(),
+            load("steward=V", None).unwrap_err(),
+            CredentialError::Unset(1)
+        );
+        assert_eq!(
+            load("steward=V", Some("short")).unwrap_err(),
             CredentialError::Unusable(1)
         );
-        let twice = ["a=V".to_owned(), "a=W".to_owned()];
+        assert_eq!(
+            load("agent=V", Some("long-enough")).unwrap_err(),
+            CredentialError::UnknownName(1)
+        );
+        let twice = ["steward=V".to_owned(), "steward=W".to_owned()];
         let error = Credentials::from_specs(&twice, |_| Some("long-enough".into())).unwrap_err();
         assert_eq!(error, CredentialError::Duplicate(2));
         assert_eq!(
             error.to_string(),
             "the second --credential repeats an earlier name"
         );
-        let ok = load("a=V", Some("long-enough\n")).unwrap();
-        assert_eq!(ok.get("a").unwrap().expose(), "long-enough");
+        let ok = load("lease-holder=V", Some("long-enough\n")).unwrap();
+        assert_eq!(ok.get(Role::LeaseHolder).unwrap().expose(), "long-enough");
+        assert!(ok.get(Role::Steward).is_none());
         assert!(!format!("{ok:?}").contains("long-enough"));
     }
 }
