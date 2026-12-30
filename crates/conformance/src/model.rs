@@ -97,7 +97,9 @@ impl Registry {
 
     /// Every test the program ships.
     pub fn standard() -> Result<Self, RegistryError> {
-        Registry::new(crate::selftest::tests())
+        let mut tests = crate::cases::tests();
+        tests.extend(crate::selftest::tests());
+        Registry::new(tests)
     }
 
     pub fn tests(&self) -> &[Test] {

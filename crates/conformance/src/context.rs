@@ -1,10 +1,11 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::time::Duration;
 
 use hyper::Method;
 use serde_json::Value;
 
 use crate::call::Call;
+use crate::cases::Fixture;
 use crate::client::HttpClient;
 use crate::credentials::{Credentials, Role, Secret};
 use crate::model::{Effect, RequestLine, Stop, StopKind};
@@ -24,6 +25,8 @@ pub struct Context<'a> {
     pub(crate) redactor: &'a Redactor,
     pub(crate) log: Option<&'a dyn Fn(&str)>,
     pub(crate) record: Record,
+    /// The core tests' shared setup, once a test of the run has made it.
+    pub(crate) setup: &'a RefCell<Option<Result<Fixture, Stop>>>,
 }
 
 /// What a test has met so far, whatever it then does with it.

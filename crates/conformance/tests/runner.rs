@@ -297,9 +297,20 @@ fn two_tests_with_one_id_are_refused_at_start() {
 }
 
 #[test]
-fn the_shipped_registry_holds_no_conformance_case() {
+fn the_shipped_cases_are_the_first_ten_core_tests() {
     let registry = Registry::standard().unwrap();
-    assert!(registry.tests().iter().all(|t| t.list == List::Selftest));
+    let shipped: Vec<_> = registry
+        .tests()
+        .iter()
+        .filter(|t| t.list != List::Selftest)
+        .map(|t| (t.list, t.id))
+        .collect();
+    let expected: Vec<String> = (1..=10).map(|n| format!("C{n}")).collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|id| (List::Core, id.as_str()))
+        .collect();
+    assert_eq!(shipped, expected);
 }
 
 #[tokio::test(flavor = "current_thread")]

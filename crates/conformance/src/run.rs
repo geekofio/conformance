@@ -1,9 +1,11 @@
+use std::cell::RefCell;
 use std::fmt;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::task::Poll;
 use std::time::Duration;
 
+use crate::cases::Fixture;
 use crate::client::{BaseUrl, HttpClient};
 use crate::context::{Context, Record};
 use crate::credentials::{Credentials, Role};
@@ -44,10 +46,9 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RunError::NoTests => f.write_str(
-                "there are no tests in the selected lists, so nothing was checked; \
-                 the suite has no conformance cases yet",
-            ),
+            RunError::NoTests => {
+                f.write_str("there are no tests in the selected lists, so nothing was checked")
+            }
             RunError::UnknownTest => {
                 f.write_str("a --filter value is not the ID of a test in the selected lists")
             }
@@ -142,6 +143,7 @@ struct Run<'a> {
     people: HttpClient,
     config: &'a Config,
     redactor: Redactor,
+    setup: RefCell<Option<Result<Fixture, Stop>>>,
 }
 
 impl Run<'_> {
@@ -156,6 +158,7 @@ impl Run<'_> {
             redactor: &self.redactor,
             log: self.config.log.as_deref(),
             record: Record::default(),
+            setup: &self.setup,
         }
     }
 
@@ -236,6 +239,7 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
         people: client(&config.people)?,
         config,
         redactor: Redactor::default(),
+        setup: RefCell::default(),
     };
     for secret in config.credentials.secrets() {
         shared.redactor.add(secret.expose());

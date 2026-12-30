@@ -1,8 +1,10 @@
-//! Runner for the conformance suite of gateways under the geekofio charter. It has no cases yet.
+//! Runner for the conformance suite of gateways under the geekofio charter, with the first ten
+//! core tests.
 
 #![forbid(unsafe_code)]
 
 mod call;
+mod cases;
 mod client;
 mod context;
 mod credentials;

@@ -221,6 +221,9 @@ impl Report {
                 let _ = write!(out, " ({} {})", request.method, request.path);
             }
             out.push('\n');
+            if test.list != List::Selftest {
+                let _ = writeln!(out, "{:13}\"{}\"", "", test.basis);
+            }
         }
         out.push('\n');
         for (list, c) in &self.summary {

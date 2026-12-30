@@ -13,7 +13,7 @@ use geekofio_conformance::{
 
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
-/// The suite has no conformance cases yet, so it cannot say whether a gateway conforms.
+/// The suite has only the first ten core tests, so it cannot say whether a gateway conforms.
 #[derive(Parser)]
 #[command(
     version,
