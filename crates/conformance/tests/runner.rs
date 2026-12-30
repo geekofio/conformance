@@ -188,7 +188,7 @@ async fn a_secret_a_test_puts_in_its_reason_is_redacted() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_test_that_cannot_be_driven_leaves_the_run_incomplete() {
+async fn a_test_that_cannot_be_driven_is_reported_and_does_not_change_the_status() {
     let server = StandIn::start();
     let waiting = || {
         case(
@@ -202,9 +202,14 @@ async fn a_test_that_cannot_be_driven_leaves_the_run_incomplete() {
     let mut config = config(&server.url);
     config.lists = vec![List::Reference];
     let both = report(tests, &config).await;
-    assert_eq!(both.exit_code(), 2);
-    assert_eq!(both.incomplete.not_drivable, 1);
-    assert_eq!(both.incomplete.total(), 1);
+    assert_eq!(both.exit_code(), 0);
+    assert_eq!(both.not_drivable, 1);
+    assert_eq!(both.incomplete.total(), 0);
+    let line = "not checked: 1 of 2 tests cannot be driven yet\n";
+    assert!(both.to_text().contains(line), "{}", both.to_text());
+    assert!(!both.to_text().contains("incomplete"));
+    let json: Value = serde_json::from_str(&both.to_json().unwrap()).unwrap();
+    assert_eq!(json["notDrivable"], 1);
     assert!(both.nothing_checked.is_empty());
     assert!(!both.to_text().contains("nothing was checked"));
     assert_eq!(both.tests[1].outcome, Outcome::NotRun);

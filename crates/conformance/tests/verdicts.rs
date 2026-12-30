@@ -171,13 +171,15 @@ async fn an_incomplete_run_says_how_many_and_why_and_a_failure_still_exits_1() {
     };
     let report = run_on(tests(), &server).await;
     assert_eq!(report.exit_code(), 2);
-    let line = "incomplete: 3 of 4 tests were not run or not built: 1 may not write to this \
-                gateway, 1 without a credential, 1 not drivable yet\n";
-    assert!(report.to_text().contains(line), "{}", report.to_text());
+    let lines = "not checked: 1 of 4 tests cannot be driven yet\n\
+                 incomplete: 2 of 4 tests were not run or not built: 1 may not write to this \
+                 gateway, 1 without a credential\n";
+    assert!(report.to_text().contains(lines), "{}", report.to_text());
     let json: Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+    assert_eq!(json["notDrivable"], 1);
     assert_eq!(
         json["incomplete"],
-        json!({"writesRefused": 1, "missingCredential": 1, "notDrivable": 1, "notBuilt": 0})
+        json!({"writesRefused": 1, "missingCredential": 1, "notBuilt": 0})
     );
 
     let mut failing = tests();
@@ -186,6 +188,34 @@ async fn an_incomplete_run_says_how_many_and_why_and_a_failure_still_exits_1() {
         ..case("R4", Status::Implemented(refused))
     });
     assert_eq!(run_on(failing, &server).await.exit_code(), 1);
+}
+
+fn posts_unbuilt<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(clean_up(context))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn nothing_a_gateway_answers_makes_a_test_not_drivable() {
+    let claim = r#"{"testInstance":false,"notDrivable":true,"reason":"not drivable"}"#;
+    let answers = [
+        (200, claim),
+        (200, common::TEST_INSTANCE),
+        (501, common::NOT_BUILT),
+        (200, common::NOT_BUILT),
+        (404, ""),
+        (200, "not drivable"),
+    ];
+    for (status, body) in answers {
+        let server = StandIn::publishing(status, body);
+        let tests = [reads as TestFn, refused, posts_unbuilt]
+            .into_iter()
+            .zip(["T1", "T2", "T3"])
+            .map(|(body, id)| case(id, Status::Implemented(body)))
+            .collect();
+        let report = run_on(tests, &server).await;
+        assert_eq!(report.not_drivable, 0, "{status} {body}");
+        assert_ne!(report.exit_code(), 0, "{status} {body}");
+    }
 }
 
 fn refused<'a>(context: &'a Context<'a>) -> TestFuture<'a> {

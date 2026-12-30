@@ -15,15 +15,19 @@
 //!   }],
 //!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notBuilt": 0, "notRun": 0}},
 //!   "nothingChecked": ["core"],
-//!   "incomplete": {"writesRefused": 0, "missingCredential": 0, "notDrivable": 0, "notBuilt": 0}
+//!   "notDrivable": 0,
+//!   "incomplete": {"writesRefused": 0, "missingCredential": 0, "notBuilt": 0}
 //! }
 //! ```
 //!
 //! `run` is there only with --run-time. `reason` and `request` are null when there is none.
-//! `nothingChecked` names each selected list in which no test passed or failed. `incomplete`
-//! counts the selected tests that were not run or not built, by why; all zeros if none.
+//! `nothingChecked` names each selected list in which no test passed or failed. `notDrivable`
+//! counts the selected tests the suite cannot drive yet: they were not checked, and are not held
+//! against the gateway. `incomplete` counts the selected tests that got no verdict in this run,
+//! by why; all zeros if none.
 //!
-//! Version 2 adds the `interface` list, the `notBuilt` outcome and count, and `incomplete`.
+//! Version 2 adds the `interface` list, the `notBuilt` outcome and count, `notDrivable` and
+//! `incomplete`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -63,22 +67,22 @@ pub struct TestResult {
 pub(crate) enum Gap {
     WritesRefused,
     MissingCredential,
+    /// From the registry alone: nothing a gateway answers may excuse a test.
     NotDrivable,
 }
 
-/// The selected tests that have no verdict because they were not run or not built.
+/// The selected tests that got no verdict in this run, though the suite can drive them.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Incomplete {
     pub writes_refused: usize,
     pub missing_credential: usize,
-    pub not_drivable: usize,
     pub not_built: usize,
 }
 
 impl Incomplete {
     pub fn total(&self) -> usize {
-        self.writes_refused + self.missing_credential + self.not_drivable + self.not_built
+        self.writes_refused + self.missing_credential + self.not_built
     }
 
     /// Each count that is not zero, in words.
@@ -86,7 +90,6 @@ impl Incomplete {
         let parts = [
             (self.writes_refused, "may not write to this gateway"),
             (self.missing_credential, "without a credential"),
-            (self.not_drivable, "not drivable yet"),
             (self.not_built, "not built by the gateway"),
         ];
         let named: Vec<String> = parts
@@ -133,6 +136,7 @@ pub struct Report {
     pub tests: Vec<TestResult>,
     pub summary: BTreeMap<List, Counts>,
     pub nothing_checked: Vec<List>,
+    pub not_drivable: usize,
     pub incomplete: Incomplete,
 }
 
@@ -141,11 +145,12 @@ impl Report {
         let mut summary: BTreeMap<List, Counts> =
             lists.iter().map(|l| (*l, Counts::default())).collect();
         let mut incomplete = Incomplete::default();
+        let mut not_drivable = 0;
         for test in &tests {
             match test.gap {
                 Some(Gap::WritesRefused) => incomplete.writes_refused += 1,
                 Some(Gap::MissingCredential) => incomplete.missing_credential += 1,
-                Some(Gap::NotDrivable) => incomplete.not_drivable += 1,
+                Some(Gap::NotDrivable) => not_drivable += 1,
                 None => {}
             }
             incomplete.not_built += usize::from(test.outcome == Outcome::NotBuilt);
@@ -175,12 +180,13 @@ impl Report {
             tests,
             summary,
             nothing_checked,
+            not_drivable,
             incomplete,
         }
     }
 
-    /// 0 only if every selected test ran and passed and no selected list was left empty. 1 if a
-    /// test failed, else 2.
+    /// 0 only if every selected test the suite can drive ran and passed, and something was
+    /// checked in every selected list. 1 if a test failed, else 2.
     pub fn exit_code(&self) -> u8 {
         let unjudged = self.incomplete.total() > 0 || self.summary.values().any(|c| c.errored > 0);
         if self.summary.values().any(|c| c.failed > 0) {
@@ -232,6 +238,14 @@ impl Report {
         if !self.nothing_checked.is_empty() {
             let names: Vec<&str> = self.nothing_checked.iter().map(|l| l.name()).collect();
             let _ = writeln!(out, "nothing was checked in: {}", names.join(", "));
+        }
+        if self.not_drivable > 0 {
+            let _ = writeln!(
+                out,
+                "not checked: {} of {} tests cannot be driven yet",
+                self.not_drivable,
+                self.tests.len()
+            );
         }
         if self.incomplete.total() > 0 {
             let _ = writeln!(

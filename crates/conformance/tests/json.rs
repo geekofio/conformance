@@ -83,9 +83,8 @@ fn json_has_its_documented_shape_and_repeats_byte_for_byte() {
                 "passed": 4, "failed": 2, "errored": 1, "notBuilt": 1, "notRun": 0
             }},
             "nothingChecked": [],
-            "incomplete": {
-                "writesRefused": 0, "missingCredential": 0, "notDrivable": 0, "notBuilt": 1
-            }
+            "notDrivable": 0,
+            "incomplete": {"writesRefused": 0, "missingCredential": 0, "notBuilt": 1}
         })
     );
 }

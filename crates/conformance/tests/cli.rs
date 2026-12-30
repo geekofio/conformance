@@ -325,7 +325,7 @@ fn help_names_every_flag_and_the_exit_status() {
         "steward, lease-holder or role-holder",
         "[default: required]",
         "[possible values: required, core, interface, reference, all]",
-        "every selected test ran and passed",
+        "every selected test the suite can drive ran and passed",
         "test instance",
         "no_executor",
         "--list",
