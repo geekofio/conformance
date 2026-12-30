@@ -19,6 +19,22 @@ use tokio::sync::oneshot;
 /// The token `/token` hands out.
 pub const ISSUED: &str = "issued-token-0123456789";
 
+/// Secrets that JSON cannot write as they are. `/awkward` hands them all out.
+pub const AWKWARD: [&str; 4] = [
+    "alpha7f3a\nomega9c1e",
+    "alpha55d0\tomega4b2a",
+    "-----BEGIN KEY-----\nMIIBfake7777\nzzzz8888qqqq\n-----END KEY-----\n",
+    "quo\"te5e5e\\back6f6f\u{1}",
+];
+
+fn awkward() -> String {
+    let keys: Vec<_> = AWKWARD
+        .iter()
+        .map(|value| serde_json::json!({"value": value}))
+        .collect();
+    serde_json::json!({"keys": keys, "refreshToken": ISSUED}).to_string()
+}
+
 /// JSON escapes a gateway may use though it does not have to.
 fn escaped(text: &str) -> String {
     text.replace('/', r"\/")
@@ -143,6 +159,7 @@ async fn answer(
         "/large" => (200, "x".repeat((1 << 20) + 1)),
         "/token" => (201, format!(r#"{{"token":"{ISSUED}"}}"#)),
         "/echo/escaped" => (200, format!(r#"{{"echo":"{}"}}"#, escaped(&echo))),
+        "/awkward" => (201, awkward()),
         "/echo/percent" => (200, format!("seen: {}", percent(&echo))),
         "/text" => (200, "not json".to_owned()),
         "/redirect" => (302, String::new()),

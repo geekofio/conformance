@@ -155,7 +155,26 @@ fn a_value_typed_in_the_wrong_place_is_never_repeated() {
     let url = server.url.as_str();
     let equals = format!("--token={TOKEN}");
     let joined = format!("--selftest={TOKEN}");
+    // The token is a well-formed credential name, so it gets past the syntax check.
+    let unset = format!("{TOKEN}=NOT_SET_ANYWHERE");
+    let as_variable = format!("steward={TOKEN}");
+    let repeated = format!("{TOKEN}=SELFTEST_TOKEN");
+    let userinfo = format!("https://{TOKEN}@gateway.invalid");
+    let password = format!("https://user:{TOKEN}@gateway.invalid");
+    let query = format!("https://gateway.invalid/?token={TOKEN}");
+    let fragment = format!("https://gateway.invalid/#{TOKEN}");
+    let port = format!("https://gateway.invalid:{TOKEN}");
+    let scheme = format!("{TOKEN}://gateway.invalid");
     let cases: &[&[&str]] = &[
+        &[url, "--credential", &unset],
+        &[url, "--credential", &as_variable],
+        &[url, "--credential", &repeated, "--credential", &repeated],
+        &[&userinfo],
+        &[&password],
+        &[&query],
+        &[&fragment],
+        &[&port],
+        &[&scheme],
         &[url, "--credential", "steward", TOKEN],
         &["--credential", "steward", TOKEN, url],
         &[url, &equals],

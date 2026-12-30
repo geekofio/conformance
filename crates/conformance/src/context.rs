@@ -33,8 +33,14 @@ impl<'a> Context<'a> {
     /// Registers a value to be redacted from every later output, and wraps it for `bearer`.
     ///
     /// This cannot unwrite a log line. A secret that arrives in an answer, such as a new token,
-    /// must be declared with `Call::secret_fields` before the request is sent. Without that
-    /// declaration the runner logs no body at all.
+    /// must be declared with `Call::secret_fields` before the request is sent.
+    ///
+    /// Redaction covers credentials, values given here and values named by `secret_fields`, in
+    /// failure reasons, request paths and log lines: each as written, as JSON or `{:?}` escapes
+    /// it, and fully percent-encoded in either hex case. It does not catch a secret that comes
+    /// back transformed any other way (base64, hashed, reversed, change of case, partly
+    /// percent-encoded, escaped twice, other escapes in text that is not JSON), cut short, or
+    /// split across fields or lines.
     pub fn secret(&self, value: &str) -> Secret {
         self.redactor.add(value);
         Secret::new(value)
@@ -58,22 +64,19 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Registers the declared fields, then logs an excerpt if every one of them was found.
-    fn log_body(&self, body: &[u8], secret_fields: Option<&[String]>) {
-        let Some(secret_fields) = secret_fields else {
-            return;
-        };
-        let json: Option<Value> = serde_json::from_slice(body).ok();
+    /// Masks and registers the declared fields, then logs an excerpt if the call said what is
+    /// safe: every pointer was found, or there is no secret. Saying both says neither.
+    fn log_body(&self, body: &[u8], secret_fields: &[String], no_secrets: bool) {
+        let mut json: Option<Value> = serde_json::from_slice(body).ok();
         let mut all_found = true;
         for pointer in secret_fields {
-            match json
-                .as_ref()
-                .and_then(|j| j.pointer(pointer))
-                .and_then(Value::as_str)
-            {
-                Some(value) => self.redactor.add(value),
-                None => all_found = false,
-            }
+            // Every pointer is visited, so that each value found is registered.
+            all_found &= json
+                .as_mut()
+                .is_some_and(|json| self.redactor.mask(json, pointer));
+        }
+        if no_secrets != secret_fields.is_empty() {
+            return;
         }
         if !all_found {
             self.log("body withheld: a declared secret field is not there");
@@ -105,7 +108,8 @@ impl<'a> Context<'a> {
             token: None,
             key: None,
             body: None,
-            secret_fields: None,
+            secret_fields: Vec::new(),
+            no_secrets: false,
         }
     }
 }
@@ -118,7 +122,8 @@ pub struct Call<'c, 'a> {
     token: Option<Secret>,
     key: Option<String>,
     body: Option<Result<Vec<u8>, serde_json::Error>>,
-    secret_fields: Option<Vec<String>>,
+    secret_fields: Vec<String>,
+    no_secrets: bool,
 }
 
 impl Call<'_, '_> {
@@ -137,12 +142,28 @@ impl Call<'_, '_> {
         self
     }
 
-    /// Declares which fields of the answer are secret, as JSON pointers. `&[]` means none are.
+    /// Declares which fields of the answer are secret, as JSON pointers. A `*` segment names
+    /// every element of an array, as in `/keys/*/token`.
     ///
-    /// Their values are redacted from everything written from then on. The answer's body is
-    /// logged only for a call that makes this declaration and whose answer has every field named.
+    /// The logged body shows a marker in their place, and their values are redacted from what
+    /// is written from then on, within the limits `Context::secret` lists. The body is withheld
+    /// if the list is empty or a pointer names nothing.
+    ///
+    /// The runner cannot know that a field nobody declared is secret, and logs it. An author who
+    /// is unsure what an answer holds makes neither declaration, so the body is withheld.
     pub fn secret_fields(mut self, pointers: &[&str]) -> Self {
-        self.secret_fields = Some(pointers.iter().map(|&p| p.to_owned()).collect());
+        self.secret_fields
+            .extend(pointers.iter().map(|&p| p.to_owned()));
+        self
+    }
+
+    /// Declares that no field of the answer is secret, so its body may be logged.
+    ///
+    /// The runner cannot know that a field nobody declared is secret: after this it logs
+    /// whatever the gateway sends, redacting only the values `Context::secret` covers. An author
+    /// who is unsure what an answer holds makes neither declaration, so the body is withheld.
+    pub fn no_secrets(mut self) -> Self {
+        self.no_secrets = true;
         self
     }
 
@@ -178,7 +199,8 @@ impl Call<'_, '_> {
             Ok((status, body)) => {
                 self.context
                     .log(&format!("{} {} -> {status}", line.method, line.path));
-                self.context.log_body(&body, self.secret_fields.as_deref());
+                self.context
+                    .log_body(&body, &self.secret_fields, self.no_secrets);
                 Ok(Response {
                     status,
                     body,

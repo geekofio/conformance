@@ -46,7 +46,8 @@ struct Args {
     #[arg(long, verbatim_doc_comment, conflicts_with_all = ["list", "credentials"])]
     selftest: bool,
 
-    /// Run only the test with this ID (repeatable)
+    /// Run only the test with this ID (repeatable); a selected list left with no test counts as
+    /// nothing checked
     #[arg(long, value_name = "ID")]
     filter: Vec<String>,
 

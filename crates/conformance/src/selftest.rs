@@ -49,7 +49,7 @@ fn boom() -> Result<(), Stop> {
 }
 
 async fn expect_ok(context: &Context<'_>, path: &str) -> Result<(), Stop> {
-    let response = context.get(path).secret_fields(&[]).send().await?;
+    let response = context.get(path).no_secrets().send().await?;
     response.expect_status(200)?;
     let body: serde_json::Value = response.json()?;
     if body["ok"] == true {

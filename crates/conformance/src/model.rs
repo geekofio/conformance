@@ -72,6 +72,9 @@ impl Registry {
     }
 
     /// Every test the program ships.
+    ///
+    /// No test covers a TLS connection yet, and one is required before the first real case is
+    /// added here.
     pub fn standard() -> Result<Self, RegistryError> {
         Registry::new(crate::selftest::tests())
     }

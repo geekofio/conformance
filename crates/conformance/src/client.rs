@@ -106,7 +106,11 @@ impl HttpClient {
         let builder = if base.https {
             builder
                 .with_provider_and_native_roots(provider.clone())
-                .map_err(|e| format!("could not load the system's certificates: {e}"))?
+                // The error itself quotes the paths in SSL_CERT_FILE and SSL_CERT_DIR.
+                .map_err(|_| {
+                    "could not load any root certificate; check SSL_CERT_FILE and SSL_CERT_DIR \
+                     if they are set"
+                })?
         } else {
             let tls = rustls::ClientConfig::builder_with_provider(provider.clone())
                 .with_safe_default_protocol_versions()

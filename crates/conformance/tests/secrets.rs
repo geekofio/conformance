@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{ISSUED, StandIn, closed_url};
+use common::{AWKWARD, ISSUED, StandIn, closed_url};
 use geekofio_conformance::{
     BaseUrl, Config, Context, Credentials, List, Outcome, Registry, Status, Test, TestFn,
     TestFuture, run,
@@ -54,12 +54,7 @@ fn assert_token_absent(all: &str) {
 
 async fn send<'a>(context: &'a Context<'a>, path: &str) -> TestResult {
     let token = context.credential("steward")?;
-    context
-        .get(path)
-        .bearer(token)
-        .secret_fields(&[])
-        .send()
-        .await?;
+    context.get(path).bearer(token).no_secrets().send().await?;
     Ok(())
 }
 
@@ -143,18 +138,84 @@ async fn a_declared_secret_in_an_answer_is_never_written() {
     let server = StandIn::start();
     let (outcome, all) = everything(issued, &server.url).await;
     assert_eq!(outcome, Outcome::Failed);
-    assert!(all.contains(r#"body: {"token":"[redacted]"}"#), "{all}");
+    assert!(all.contains(r#"body: {"token":"[secret]"}"#), "{all}");
     assert!(all.contains(r#"got {"token":"[redacted]"}"#), "{all}");
     assert!(!all.contains(ISSUED), "{all}");
 }
 
+fn awkward<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        let answer = context
+            .post("/awkward")
+            .secret_fields(&["/keys/*/value", "/refreshToken"])
+            .send()
+            .await?;
+        let body: Value = answer.json()?;
+        let mut shown = format!("{body} {body:?}");
+        for secret in AWKWARD {
+            let parsed = Value::from(secret);
+            shown = format!("{secret} {parsed} {secret:?} {shown}");
+            context.log(&format!("raw {secret}"));
+            context.log(&format!("json {parsed}"));
+            context.log(&format!("debug {secret:?}"));
+        }
+        context.log(&format!("whole {body}"));
+        Err(answer.fail(shown))
+    })
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn a_body_is_not_logged_unless_its_secrets_are_declared_and_found() {
+async fn a_declared_secret_with_control_characters_is_never_written() {
     let server = StandIn::start();
-    let (_, all) = everything(undeclared, &server.url).await;
-    assert!(all.contains("POST /token -> 201"), "{all}");
-    assert!(!all.contains("body"), "{all}");
-    assert!(!all.contains(ISSUED), "{all}");
+    let (outcome, all) = everything(awkward, &server.url).await;
+    assert_eq!(outcome, Outcome::Failed);
+    let masked = r#"body: {"keys":[{"value":"[secret]"},{"value":"[secret]"},{"value":"[secret]"},{"value":"[secret]"}],"refreshToken":"[secret]"}"#;
+    assert!(all.contains(masked), "{all}");
+    assert!(all.contains("raw [redacted]"), "{all}");
+    for part in [
+        "7f3a",
+        "9c1e",
+        "55d0",
+        "4b2a",
+        "BEGIN KEY",
+        "MIIBfake",
+        "zzzz8888",
+        "5e5e",
+        "6f6f",
+        ISSUED,
+    ] {
+        assert!(!all.contains(part), "{part} in {all}");
+    }
+}
+
+fn empty_list<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        context.post("/token").secret_fields(&[]).send().await?;
+        Ok(())
+    })
+}
+
+fn both_declarations<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        context
+            .post("/token")
+            .secret_fields(&["/token"])
+            .no_secrets()
+            .send()
+            .await?;
+        Ok(())
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_body_is_not_logged_unless_the_call_says_what_is_safe() {
+    let server = StandIn::start();
+    for body in [undeclared, empty_list, both_declarations] {
+        let (_, all) = everything(body, &server.url).await;
+        assert!(all.contains("POST /token -> 201"), "{all}");
+        assert!(!all.contains("body:"), "{all}");
+        assert!(!all.contains(ISSUED), "{all}");
+    }
 
     let (_, all) = everything(misdeclared, &server.url).await;
     assert!(all.contains("body withheld"), "{all}");
