@@ -63,8 +63,12 @@ impl<'a> Context<'a> {
 
     /// Writes one redacted line to the log, if there is one.
     pub fn log(&self, message: &str) {
+        self.write(&self.redactor.clean(message, 2 * EXCERPT_CHARS));
+    }
+
+    /// Takes only text that has been cleaned: cleaning twice redacts inside the markers.
+    fn write(&self, line: &str) {
         if let Some(log) = self.log {
-            let line = self.redactor.clean(message, 2 * EXCERPT_CHARS);
             log(&format!("{}: {line}", self.id));
         }
     }
@@ -98,7 +102,7 @@ impl<'a> Context<'a> {
         };
         // Redact the whole body before cutting: a cut could leave part of a secret.
         let excerpt = self.redactor.clean(&text, EXCERPT_CHARS);
-        self.log(&format!("body: {excerpt}"));
+        self.write(&format!("body: {excerpt}"));
     }
 
     pub fn get(&self, path: &str) -> Call<'_, 'a> {

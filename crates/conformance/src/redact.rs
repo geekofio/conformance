@@ -258,6 +258,23 @@ mod tests {
     }
 
     #[test]
+    fn scans_over_multi_byte_secrets_and_long_texts() {
+        let redactor = Redactor::default();
+        redactor.add("é");
+        assert_eq!(redactor.clean("ééé", 100), "[redacted]");
+
+        redactor.add("clé-ñ€");
+        assert_eq!(redactor.clean("abcclé-ñ€xyz €", 100), "abc[redacted]xyz €");
+
+        redactor.add("zq");
+        let filler = "a".repeat(5000);
+        assert_eq!(
+            redactor.clean(&format!("{filler}zq{filler}zq"), 20_000),
+            format!("{filler}[redacted]{filler}[redacted]")
+        );
+    }
+
+    #[test]
     fn redacts_before_it_cuts() {
         let redactor = Redactor::default();
         redactor.add("secret-1234");

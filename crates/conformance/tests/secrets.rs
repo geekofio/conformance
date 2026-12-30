@@ -219,6 +219,21 @@ async fn a_declared_number_is_redacted_wherever_else_it_appears() {
     }
 }
 
+fn one_character<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        context.secret("e");
+        context.get("/selftest/ok").no_secrets().send().await?;
+        Ok(())
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_very_short_secret_leaves_the_marker_whole() {
+    let server = StandIn::start();
+    let (_, all) = everything(one_character, &server.url).await;
+    assert!(all.contains("T1: body: {\"ok\":tru[redacted]}\n"), "{all}");
+}
+
 fn empty_list<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         context.post("/token").secret_fields(&[]).send().await?;
