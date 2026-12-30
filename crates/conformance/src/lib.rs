@@ -4,6 +4,7 @@
 
 mod client;
 mod context;
+mod credentials;
 mod model;
 mod redact;
 mod report;
@@ -12,10 +13,10 @@ mod selftest;
 
 pub use client::{BaseUrl, BaseUrlError};
 pub use context::{Call, Context, Response};
+pub use credentials::{CredentialError, Credentials, Secret};
 pub use hyper::Method;
 pub use model::{
     List, Registry, RegistryError, RequestLine, Status, Stop, Test, TestFn, TestFuture,
 };
-pub use redact::{CredentialError, Credentials, Secret};
 pub use report::{Counts, Outcome, Report, RunTime, SCHEMA_VERSION, TestResult};
 pub use run::{Config, LogSink, RunError, run};

@@ -1,134 +1,12 @@
-//! Credentials and redaction. `Context::secret` says what redaction does and does not catch.
+//! Redaction. `Context::secret` says what it does and does not catch.
 
-use std::collections::BTreeMap;
-use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
 /// Stands in a logged body for a field declared secret.
 const MARKER: &str = "[secret]";
-
-/// A shorter value would redact ordinary words out of every report.
-const MIN_SECRET_LEN: usize = 8;
-
-#[derive(Clone)]
-pub struct Secret(String);
-
-impl Secret {
-    pub fn new(value: impl Into<String>) -> Self {
-        Secret(value.into())
-    }
-
-    pub(crate) fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret([redacted])")
-    }
-}
-
-/// Which `--credential` is wrong, counted from 1. No variant holds text the user typed: a token
-/// can be typed as the name, the variable or the value.
-#[derive(Debug, PartialEq, Eq)]
-pub enum CredentialError {
-    Syntax(usize),
-    Duplicate(usize),
-    Unset(usize),
-    Unusable(usize),
-}
-
-impl fmt::Display for CredentialError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (CredentialError::Syntax(position)
-        | CredentialError::Duplicate(position)
-        | CredentialError::Unset(position)
-        | CredentialError::Unusable(position)) = self;
-        match position {
-            1 => f.write_str("the first --credential")?,
-            2 => f.write_str("the second --credential")?,
-            3 => f.write_str("the third --credential")?,
-            n => write!(f, "--credential number {n}")?,
-        }
-        match self {
-            CredentialError::Syntax(_) => f.write_str(
-                " is not NAME=VARIABLE: a name in lowercase letters, digits and `-`, then the \
-                 environment variable that holds the value",
-            ),
-            CredentialError::Duplicate(_) => f.write_str(" repeats an earlier name"),
-            CredentialError::Unset(_) => {
-                f.write_str(": the environment variable it names is not set or is empty")
-            }
-            CredentialError::Unusable(_) => write!(
-                f,
-                ": the value must be at least {MIN_SECRET_LEN} printable ASCII characters with no \
-                 spaces"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for CredentialError {}
-
-#[derive(Default)]
-pub struct Credentials(BTreeMap<String, Secret>);
-
-// The names are text the user typed.
-impl fmt::Debug for Credentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Credentials([redacted])")
-    }
-}
-
-impl Credentials {
-    /// Reads each `NAME=VARIABLE` pair through `lookup`.
-    pub fn from_specs(
-        specs: &[String],
-        lookup: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self, CredentialError> {
-        let mut found = BTreeMap::new();
-        for (position, spec) in (1..).zip(specs) {
-            let (name, variable) = spec
-                .split_once('=')
-                .ok_or(CredentialError::Syntax(position))?;
-            let name_ok = !name.is_empty()
-                && name.len() <= 32
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !name_ok || variable.is_empty() || variable.contains('=') {
-                return Err(CredentialError::Syntax(position));
-            }
-            let value = lookup(variable).unwrap_or_default();
-            let value = value.trim();
-            if value.is_empty() {
-                return Err(CredentialError::Unset(position));
-            }
-            if value.len() < MIN_SECRET_LEN || !value.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err(CredentialError::Unusable(position));
-            }
-            if found.insert(name.to_owned(), Secret::new(value)).is_some() {
-                return Err(CredentialError::Duplicate(position));
-            }
-        }
-        Ok(Credentials(found))
-    }
-
-    pub fn get(&self, name: &str) -> Option<&Secret> {
-        self.0.get(name)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub(crate) fn secrets(&self) -> impl Iterator<Item = &Secret> {
-        self.0.values()
-    }
-}
 
 /// Encodes every byte outside RFC 3986's unreserved set.
 fn percent(text: &str, upper: bool) -> String {
@@ -142,16 +20,46 @@ fn percent(text: &str, upper: bool) -> String {
         .collect()
 }
 
+/// The number tokens of a valid JSON text, as written.
+fn number_tokens(json: &str) -> Vec<&str> {
+    let bytes = json.as_bytes();
+    let (mut at, mut tokens) = (0, Vec::new());
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = at;
+                while at < bytes.len() && b"0123456789+-.eE".contains(&bytes[at]) {
+                    at += 1;
+                }
+                tokens.push(&json[start..at]);
+            }
+            _ => at += 1,
+        }
+    }
+    tokens
+}
+
 #[derive(Default)]
-pub(crate) struct Redactor(Mutex<Vec<String>>);
+pub(crate) struct Redactor(Mutex<BTreeSet<String>>);
 
 impl Redactor {
+    fn secrets(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn add(&self, secret: &str) {
         if secret.is_empty() {
             return;
         }
-        let mut secrets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        secrets.push(secret.to_owned());
+        let mut secrets = self.secrets();
+        secrets.insert(secret.to_owned());
         // As `serde_json` writes it and as `{:?}` does, each without the outer quotes.
         let json = Value::from(secret).to_string();
         let debug = format!("{secret:?}");
@@ -161,9 +69,19 @@ impl Redactor {
             percent(secret, true),
             percent(secret, false),
         ];
-        secrets.extend(forms.into_iter().filter(|form| form != secret));
-        // Longest first, so a secret that contains another is removed whole.
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        secrets.extend(forms);
+    }
+
+    /// Registers how `json` writes each number already registered, which can differ from how
+    /// `serde_json` writes it, as `1.50` does from `1.5`.
+    pub(crate) fn add_number_spellings(&self, json: &str) {
+        for token in number_tokens(json) {
+            let known = serde_json::from_str::<Value>(token)
+                .is_ok_and(|number| self.secrets().contains(&number.to_string()));
+            if known {
+                self.add(token);
+            }
+        }
     }
 
     /// Replaces what the JSON pointer names with a marker, and registers the text it held. A `*`
@@ -210,22 +128,41 @@ impl Redactor {
     fn add_all(&self, value: &Value) {
         match value {
             Value::String(text) => self.add(text),
-            // A short number would redact statuses and counts everywhere.
-            Value::Number(n) if n.to_string().len() >= MIN_SECRET_LEN => self.add(&n.to_string()),
+            Value::Null | Value::Bool(_) | Value::Number(_) => self.add(&value.to_string()),
             Value::Array(items) => items.iter().for_each(|item| self.add_all(item)),
-            Value::Object(map) => map.values().for_each(|item| self.add_all(item)),
-            _ => {}
+            Value::Object(map) => map.iter().for_each(|(key, item)| {
+                self.add(key);
+                self.add_all(item);
+            }),
         }
     }
 
     /// Redacts, escapes characters that can rewrite a terminal line, then cuts to `max` characters.
     pub(crate) fn clean(&self, text: &str, max: usize) -> String {
-        let mut text = text.to_owned();
-        for secret in self.0.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-            text = text.replace(secret.as_str(), "[redacted]");
+        // Every match is found in the text as given, overlapping ones too. Replacing one secret
+        // at a time would let a short one match inside the marker or split a longer one.
+        let mut covered = vec![false; text.len()];
+        for secret in self.secrets().iter() {
+            let step = secret.chars().next().map_or(1, char::len_utf8);
+            let mut from = 0;
+            while let Some(found) = text[from..].find(secret.as_str()) {
+                let start = from + found;
+                covered[start..start + secret.len()].fill(true);
+                from = start + step;
+            }
+        }
+        let mut redacted = String::new();
+        let mut inside = false;
+        for (at, c) in text.char_indices() {
+            if !covered[at] {
+                redacted.push(c);
+            } else if !inside {
+                redacted.push_str("[redacted]");
+            }
+            inside = covered[at];
         }
         let mut out = String::new();
-        for (count, c) in text.chars().enumerate() {
+        for (count, c) in redacted.chars().enumerate() {
             if count == max {
                 out.push_str("...");
                 break;
@@ -245,44 +182,6 @@ impl Redactor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn load(spec: &str, value: Option<&str>) -> Result<Credentials, CredentialError> {
-        Credentials::from_specs(&[spec.to_owned()], |_| value.map(str::to_owned))
-    }
-
-    #[test]
-    fn errors_never_repeat_what_was_typed() {
-        let pasted = "tok-0123456789abcdef";
-        let errors = [
-            load(pasted, None).unwrap_err(),
-            load(&format!("steward={pasted}"), None).unwrap_err(),
-            load("steward=VAR", Some("has a space in it")).unwrap_err(),
-        ];
-        for error in errors {
-            let shown = format!("{error} {error:?}");
-            assert!(!shown.contains(pasted), "{shown}");
-            assert!(!shown.contains("has a space"), "{shown}");
-        }
-    }
-
-    #[test]
-    fn refuses_unset_short_and_repeated_credentials() {
-        assert_eq!(load("a=V", None).unwrap_err(), CredentialError::Unset(1));
-        assert_eq!(
-            load("a=V", Some("short")).unwrap_err(),
-            CredentialError::Unusable(1)
-        );
-        let twice = ["a=V".to_owned(), "a=W".to_owned()];
-        let error = Credentials::from_specs(&twice, |_| Some("long-enough".into())).unwrap_err();
-        assert_eq!(error, CredentialError::Duplicate(2));
-        assert_eq!(
-            error.to_string(),
-            "the second --credential repeats an earlier name"
-        );
-        let ok = load("a=V", Some("long-enough\n")).unwrap();
-        assert_eq!(ok.get("a").unwrap().expose(), "long-enough");
-        assert!(!format!("{ok:?}").contains("long-enough"));
-    }
 
     #[test]
     fn redacts_the_forms_json_and_debug_formatting_give_control_characters() {
@@ -321,6 +220,32 @@ mod tests {
         }
         assert_eq!(mask("").1, r#""[secret]""#);
         assert_eq!(redactor.clean("first-secret", 100), "[redacted]");
+    }
+
+    #[test]
+    fn overlapping_and_very_short_secrets_leave_nothing_behind() {
+        let redactor = Redactor::default();
+        for secret in ["abcd", "cdef", "aa", "e", "d"] {
+            redactor.add(secret);
+        }
+        assert_eq!(
+            redactor.clean("x abcdef aaa x", 100),
+            "x [redacted] [redacted] x"
+        );
+        assert_eq!(redactor.clean("de", 100), "[redacted]");
+    }
+
+    #[test]
+    fn registers_a_declared_number_as_the_gateway_wrote_it() {
+        let redactor = Redactor::default();
+        let source = r#"{"code": 7350.50, "text": "\"9.0", "other": 12}"#;
+        let mut json: Value = serde_json::from_str(source).unwrap();
+        assert!(redactor.mask(&mut json, "/code"));
+        redactor.add_number_spellings(source);
+        assert_eq!(
+            redactor.clean("7350.50 7350.5 12", 100),
+            "[redacted] [redacted] 12"
+        );
     }
 
     #[test]

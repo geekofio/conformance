@@ -188,6 +188,37 @@ async fn a_declared_secret_with_control_characters_is_never_written() {
     }
 }
 
+fn code<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        let answer = context
+            .post("/code")
+            .secret_fields(&["/code"])
+            .send()
+            .await?;
+        let body: Value = answer.json()?;
+        context.log(&format!("again {}", body["again"]));
+        Err(answer.fail(format!("got {} and {}", body["again"], body["note"])))
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_declared_number_is_redacted_wherever_else_it_appears() {
+    let server = StandIn::start();
+    let (outcome, all) = everything(code, &server.url).await;
+    assert_eq!(outcome, Outcome::Failed);
+    let masked =
+        r#"body: {"again":[redacted],"code":"[secret]","note":"[redacted] or [redacted]"}"#;
+    assert!(all.contains(masked), "{all}");
+    assert!(all.contains("again [redacted]"), "{all}");
+    assert!(
+        all.contains(r#"got [redacted] and "[redacted] or [redacted]""#),
+        "{all}"
+    );
+    for part in ["4829", "73.5"] {
+        assert!(!all.contains(part), "{part} in {all}");
+    }
+}
+
 fn empty_list<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         context.post("/token").secret_fields(&[]).send().await?;

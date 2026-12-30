@@ -160,6 +160,10 @@ async fn answer(
         "/token" => (201, format!(r#"{{"token":"{ISSUED}"}}"#)),
         "/echo/escaped" => (200, format!(r#"{{"echo":"{}"}}"#, escaped(&echo))),
         "/awkward" => (201, awkward()),
+        "/code" => (
+            201,
+            r#"{"code":{"pin":4829,"rate":73.50},"again":4829,"note":"4829 or 73.50"}"#.to_owned(),
+        ),
         "/echo/percent" => (200, format!("seen: {}", percent(&echo))),
         "/text" => (200, "not json".to_owned()),
         "/redirect" => (302, String::new()),

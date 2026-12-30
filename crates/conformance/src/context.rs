@@ -5,8 +5,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::client::HttpClient;
+use crate::credentials::{Credentials, Secret};
 use crate::model::{RequestLine, Stop};
-use crate::redact::{Credentials, Redactor, Secret};
+use crate::redact::Redactor;
 
 const USER_AGENT_VALUE: &str = concat!("geekofio-conformance/", env!("CARGO_PKG_VERSION"));
 const EXCERPT_CHARS: usize = 200;
@@ -40,7 +41,11 @@ impl<'a> Context<'a> {
     /// it, and fully percent-encoded in either hex case. It does not catch a secret that comes
     /// back transformed any other way (base64, hashed, reversed, change of case, partly
     /// percent-encoded, escaped twice, other escapes in text that is not JSON), cut short, or
-    /// split across fields or lines.
+    /// split across fields or lines, or a number written some third way.
+    ///
+    /// Every key, string, number, boolean and null inside a declared field is registered,
+    /// however short. A field that holds `1`, `true` or `null` therefore blanks that text
+    /// wherever it appears afterwards.
     pub fn secret(&self, value: &str) -> Secret {
         self.redactor.add(value);
         Secret::new(value)
@@ -74,6 +79,10 @@ impl<'a> Context<'a> {
             all_found &= json
                 .as_mut()
                 .is_some_and(|json| self.redactor.mask(json, pointer));
+        }
+        if !secret_fields.is_empty() && json.is_some() {
+            self.redactor
+                .add_number_spellings(&String::from_utf8_lossy(body));
         }
         if no_secrets != secret_fields.is_empty() {
             return;
@@ -147,7 +156,8 @@ impl Call<'_, '_> {
     ///
     /// The logged body shows a marker in their place, and their values are redacted from what
     /// is written from then on, within the limits `Context::secret` lists. The body is withheld
-    /// if the list is empty or a pointer names nothing.
+    /// if the list is empty or a pointer names nothing. A `*` over an empty array does not count
+    /// as naming nothing: there is no element to hide, and the body is logged.
     ///
     /// The runner cannot know that a field nobody declared is secret, and logs it. An author who
     /// is unsure what an answer holds makes neither declaration, so the body is withheld.

@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use crate::client::{BaseUrl, HttpClient};
 use crate::context::Context;
+use crate::credentials::Credentials;
 use crate::model::{List, Registry, Status, Stop, StopKind, Test, TestFn};
-use crate::redact::{Credentials, Redactor};
+use crate::redact::Redactor;
 use crate::report::{Outcome, Report, TestResult};
 
 const REASON_CHARS: usize = 500;

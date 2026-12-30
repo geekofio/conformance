@@ -199,6 +199,20 @@ fn a_value_typed_in_the_wrong_place_is_never_repeated() {
 }
 
 #[test]
+fn a_certificate_loading_error_does_not_quote_the_path() {
+    let marker = "marker-7f3a9c1e";
+    let output = command(&["https://127.0.0.1:1", "--selftest", "--verbose"])
+        .env("SSL_CERT_FILE", format!("/nonexistent/{marker}.pem"))
+        .env_remove("SSL_CERT_DIR")
+        .output()
+        .unwrap();
+    let all = text(&output.stdout) + &text(&output.stderr);
+    assert_eq!(code(&output), 2, "{all}");
+    assert!(all.contains("could not load any root certificate"), "{all}");
+    assert!(!all.contains(marker), "{all}");
+}
+
+#[test]
 fn requests_name_only_the_program_and_version() {
     let server = StandIn::start();
     run(&[&server.url, "--selftest"]);
