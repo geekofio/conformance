@@ -2,21 +2,18 @@
 
 #![allow(dead_code)]
 
+pub mod server;
+
 use std::convert::Infallible;
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use geekofio_conformance::{Config, Context, Registry, Report, Test, TestFuture, run};
 use http_body_util::Full;
 use hyper::body::{Body, Bytes, Incoming};
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
 use hyper::{Request, Response};
-use hyper_util::rt::TokioIo;
-use tokio::sync::oneshot;
+use server::Server;
 
 pub async fn report(tests: Vec<Test>, config: &Config) -> Report {
     run(&Registry::new(tests).unwrap(), config).await.unwrap()
@@ -98,8 +95,7 @@ struct State {
 pub struct StandIn {
     pub url: String,
     state: Arc<State>,
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    _server: Server,
 }
 
 impl StandIn {
@@ -116,39 +112,11 @@ impl StandIn {
             reads: AtomicUsize::new(0),
         });
         let served = state.clone();
-        let (address_tx, address_rx) = mpsc::channel::<SocketAddr>();
-        let (stop, stopped) = oneshot::channel();
-        let thread = thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async move {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                address_tx.send(listener.local_addr().unwrap()).unwrap();
-                tokio::select! {
-                    _ = stopped => {}
-                    () = async {
-                        loop {
-                            let (stream, _) = listener.accept().await.unwrap();
-                            let state = served.clone();
-                            tokio::spawn(async move {
-                                let service = service_fn(move |r| answer(r, state.clone()));
-                                let _ = http1::Builder::new()
-                                    .serve_connection(TokioIo::new(stream), service)
-                                    .await;
-                            });
-                        }
-                    } => {}
-                }
-            });
-        });
-        let address = address_rx.recv().unwrap();
+        let server = Server::start(move |request| answer(request, served.clone()));
         StandIn {
-            url: format!("http://{address}"),
+            url: server.url.clone(),
             state,
-            stop: Some(stop),
-            thread: Some(thread),
+            _server: server,
         }
     }
 
@@ -158,13 +126,6 @@ impl StandIn {
 
     pub fn paths(&self) -> Vec<String> {
         self.seen().into_iter().map(|s| s.path).collect()
-    }
-}
-
-impl Drop for StandIn {
-    fn drop(&mut self) {
-        let _ = self.stop.take().map(|stop| stop.send(()));
-        let _ = self.thread.take().map(JoinHandle::join);
     }
 }
 
