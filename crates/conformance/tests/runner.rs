@@ -4,7 +4,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::StandIn;
+use common::{ISSUED, StandIn};
 use geekofio_conformance::{
     BaseUrl, Config, Context, Credentials, List, Outcome, Registry, RegistryError, Report,
     RunError, Status, Stop, Test, TestFn, TestFuture, run,
@@ -93,7 +93,7 @@ fn posts<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 
 fn leaks<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
-        let issued = context.secret("issued-token-0123456789");
+        let issued = context.secret(ISSUED);
         let response = context
             .get("/selftest/refused")
             .bearer(&issued)

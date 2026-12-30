@@ -78,7 +78,7 @@ fn percent<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_echoed_credential_is_redacted_however_it_is_written() {
+async fn an_escaped_or_percent_encoded_echo_is_redacted() {
     let server = StandIn::start();
     let bodies: [(TestFn, &str); 3] = [
         (refused, r#"body: {"echo":"Bearer [redacted]","ok":false}"#),
