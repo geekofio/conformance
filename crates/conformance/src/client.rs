@@ -61,6 +61,15 @@ impl BaseUrl {
         }
         let host = uri.host().filter(|h| !h.is_empty());
         let host = host.ok_or(BaseUrlError::Invalid)?;
+        // The URL type takes any port text, and connects to the default port if it is no u16.
+        let port = authority.strip_prefix(host).ok_or(BaseUrlError::Invalid)?;
+        let port_ok = port.is_empty()
+            || port.strip_prefix(':').is_some_and(|digits| {
+                digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok()
+            });
+        if !port_ok {
+            return Err(BaseUrlError::Invalid);
+        }
         let loopback = host.eq_ignore_ascii_case("localhost")
             || host
                 .trim_start_matches('[')
@@ -206,6 +215,27 @@ mod tests {
         }
         for remote in ["http://10.0.0.1", "http://localhost.invalid"] {
             assert!(BaseUrl::parse(remote).unwrap().exposes_tokens(), "{remote}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_port_that_would_be_replaced_by_the_default() {
+        for bad in [
+            "https://x:65536",
+            "https://x:99999/api",
+            "http://[::1]:70000",
+            "http://127.0.0.1:",
+            "http://x:+80",
+            "http://x:8o",
+        ] {
+            assert_eq!(
+                BaseUrl::parse(bad).unwrap_err(),
+                BaseUrlError::Invalid,
+                "{bad}"
+            );
+        }
+        for good in ["https://x:65535", "http://[::1]:80", "http://[::1]"] {
+            assert!(BaseUrl::parse(good).is_ok(), "{good}");
         }
     }
 
