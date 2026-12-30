@@ -13,7 +13,7 @@ use geekofio_conformance::{
 
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
-/// The suite has no conformance cases yet, so it cannot say whether a gateway conforms.
+/// Only 10 of the 40 core tests are written, so it cannot say that a gateway conforms.
 #[derive(Parser)]
 #[command(
     version,
@@ -24,7 +24,8 @@ use geekofio_conformance::{
                   selected list, a test was errored (no connection, a timeout, an unreadable \
                   answer) or the run is incomplete. It is incomplete if a test was not run, \
                   because it lacks a credential or would write where it may not, or if the gateway \
-                  answered no_executor, which reports the test as not built. A test the suite \
+                  answered no_executor, which reports the test as not built. A core test the \
+                  suite has not written is reported as unwritten, and makes the run incomplete too. A test the suite \
                   cannot drive yet is listed and counted as not checked, and does not change the \
                   status."
 )]

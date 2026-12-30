@@ -9,7 +9,7 @@ use serde_json::Value;
 const MARKER: &str = "[secret]";
 
 /// Encodes every byte outside RFC 3986's unreserved set.
-fn percent(text: &str, upper: bool) -> String {
+pub(crate) fn percent(text: &str, upper: bool) -> String {
     text.bytes()
         .map(|b| match b {
             b'-' | b'.' | b'_' | b'~' => char::from(b).to_string(),

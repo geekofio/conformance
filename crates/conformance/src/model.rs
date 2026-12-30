@@ -52,6 +52,8 @@ pub enum Phase {
 pub enum Status {
     Implemented(TestFn),
     NotDrivable(&'static str),
+    /// The suite has no code for it. It is reported as unwritten, and the run is incomplete.
+    Unwritten,
 }
 
 pub struct Test {
@@ -97,7 +99,9 @@ impl Registry {
 
     /// Every test the program ships.
     pub fn standard() -> Result<Self, RegistryError> {
-        Registry::new(crate::selftest::tests())
+        let mut tests = crate::cases::tests();
+        tests.extend(crate::selftest::tests());
+        Registry::new(tests)
     }
 
     pub fn tests(&self) -> &[Test] {

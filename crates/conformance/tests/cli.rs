@@ -58,7 +58,7 @@ fn one_failure_exits_1_and_says_which_request() {
     assert!(out.contains("FAILED    selftest-dropped-failure"), "{out}");
     assert!(out.contains("ERRORED   selftest-dropped-error"), "{out}");
     assert!(
-        out.contains("incomplete: 1 of 10 tests were not run or not built: 1 not built"),
+        out.contains("incomplete: 1 of 10 tests got no verdict: 1 not built"),
         "{out}"
     );
     assert!(
@@ -89,7 +89,7 @@ fn unreachable_exits_2_as_errored() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["summary"]["selftest"],
-        json!({"passed": 0, "failed": 0, "errored": 6, "notBuilt": 0, "notRun": 4})
+        json!({"passed": 0, "failed": 0, "errored": 6, "notBuilt": 0, "notRun": 4, "unwritten": 0})
     );
     assert_eq!(report["nothingChecked"], json!(["selftest"]));
     assert_eq!(
@@ -244,8 +244,6 @@ fn usage_errors_exit_2_without_contacting_anything() {
     let server = StandIn::start();
     let url = server.url.as_str();
     let cases: &[(&[&str], &str)] = &[
-        (&[url], "nothing was checked"),
-        (&[url, "--list", "required"], "nothing was checked"),
         (&[url, "--list", "interface"], "nothing was checked"),
         (
             &[
@@ -257,7 +255,7 @@ fn usage_errors_exit_2_without_contacting_anything() {
             ],
             "the `role-holder` and `lease-holder` credentials hold the same value",
         ),
-        (&[url, "--list", "all"], "nothing was checked"),
+        (&[url, "--list", "reference"], "nothing was checked"),
         (&[url, "--list", "both"], "--list"),
         (
             &[url, "--people-url", "gateway.invalid", "--selftest"],
@@ -311,6 +309,20 @@ fn usage_errors_exit_2_without_contacting_anything() {
         assert!(err.contains(expected), "{args:?} {err}");
         assert!(!err.contains(TOKEN), "{err}");
         assert!(output.stdout.is_empty());
+    }
+    assert!(server.seen().is_empty());
+}
+
+#[test]
+fn without_credentials_no_test_is_run() {
+    let server = StandIn::start();
+    for list in ["required", "core", "all"] {
+        let output = run(&[&server.url, "--list", list]);
+        assert_eq!(code(&output), 2, "{output:?}");
+        let out = text(&output.stdout);
+        assert!(out.contains("not run   C1"), "{out}");
+        assert!(out.contains("10 without a credential"), "{out}");
+        assert!(out.contains("nothing was checked in: core"), "{out}");
     }
     assert!(server.seen().is_empty());
 }

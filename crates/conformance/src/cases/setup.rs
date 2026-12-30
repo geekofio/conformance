@@ -1,0 +1,144 @@
+//! "Setting up the first ten core tests", steps 1 and 2. The runner's guard has read
+//! `readPublished` before any test gets here.
+
+use hyper::Method;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::api::{self, Agent, Instance, fresh, person};
+use crate::context::Context;
+use crate::credentials::Role;
+use crate::model::{Stop, StopKind};
+
+const CAP_MICROS: u64 = 100_000_000;
+const FUNDING_MICROS: u64 = 10_000_000;
+/// The most openapi.yaml lets a test instance declare.
+const MAX_SHORTEST_LEASE_SECONDS: u64 = 5;
+const MAX_SETTLE_SECONDS: u64 = 60;
+const ACTIONS: [&str; 5] = [
+    "writeTask",
+    "readTask",
+    "createSubordinate",
+    "fundSubordinate",
+    "retireSubordinate",
+];
+
+#[derive(Clone)]
+pub(crate) struct Fixture {
+    pub(crate) instance: std::rc::Rc<Instance>,
+    /// The top-level agent the specification calls `a`.
+    pub(crate) a: Agent,
+    /// For every agent and subordinate of the run, on the gateway's clock.
+    pub(crate) expires_at: String,
+}
+
+/// The shared setup, made by the first test that asks. If it fails, every test that asks meets
+/// the same failure.
+pub(crate) async fn fixture(context: &Context<'_>) -> Result<Fixture, Stop> {
+    let made = context.setup.borrow().clone();
+    let result = match made {
+        Some(result) => result,
+        None => {
+            let result = make(context).await;
+            *context.setup.borrow_mut() = Some(result.clone());
+            result
+        }
+    };
+    result.map_err(|stop| replay(context, stop))
+}
+
+fn replay(context: &Context<'_>, stop: Stop) -> Stop {
+    if stop.kind == StopKind::NotBuilt
+        && let Some(request) = &stop.request
+    {
+        // Only the first is kept.
+        let _ = context.record.not_built.set(request.clone());
+    }
+    context.record.note(stop)
+}
+
+async fn make(context: &Context<'_>) -> Result<Fixture, Stop> {
+    let result = steps(context).await;
+    result.map_err(|mut stop| {
+        if stop.kind != StopKind::NotBuilt {
+            stop.reason = format!("in the shared setup: {}", stop.reason);
+        }
+        stop
+    })
+}
+
+async fn steps(context: &Context<'_>) -> Result<Fixture, Stop> {
+    let instance = api::read_instance(context).await?;
+    if instance.shortest_lease_seconds > MAX_SHORTEST_LEASE_SECONDS
+        || instance.settle_seconds > MAX_SETTLE_SECONDS
+    {
+        return Err(context.errored(
+            "`readInstance` declares a shortest lease or a settle time longer than a test \
+             instance may",
+        ));
+    }
+    let path = "/v0/steward/spending-cap";
+    let cap = json!({"capMicros": CAP_MICROS});
+    let role = Role::LeaseHolder;
+    let response = person(context, role, Method::PUT, path, Some(&cap)).await?;
+    response.expect_status(200)?;
+
+    let expires_at = next_year(context, &api::read_lease(context).await?.now)?;
+    let a = top_level(context, "a", &expires_at).await?;
+    Ok(Fixture {
+        instance: std::rc::Rc::new(instance),
+        a,
+        expires_at,
+    })
+}
+
+/// A moment about a year past the gateway's `now`, on the first of a month so that it exists.
+fn next_year(context: &Context<'_>, now: &str) -> Result<String, Stop> {
+    let parsed = now.get(..4).zip(now.get(5..7)).and_then(|(year, month)| {
+        let year: u32 = year.parse().ok()?;
+        month.parse::<u32>().ok()?;
+        Some(format!("{}-{month}-01T00:00:00Z", year + 1))
+    });
+    parsed.ok_or_else(|| context.errored("`readLease` gave a `now` that is not a time"))
+}
+
+/// A funded top-level agent of a new kind, with its token.
+pub(crate) async fn top_level(
+    context: &Context<'_>,
+    prefix: &str,
+    expires_at: &str,
+) -> Result<Agent, Stop> {
+    #[derive(Deserialize)]
+    struct Issued {
+        token: String,
+    }
+    let id = fresh(context, prefix)?;
+    let role = Role::LeaseHolder;
+    let body: Value = json!({
+        "id": id,
+        "kind": {"name": fresh(context, "kind")?, "actions": ACTIONS},
+        "expiresAt": expires_at,
+    });
+    let path = "/v0/steward/agents";
+    let response = person(context, role, Method::POST, path, Some(&body)).await?;
+    response.expect_status(201)?;
+
+    let path = format!("/v0/steward/agents/{id}/funding");
+    let body = json!({"amountMicros": FUNDING_MICROS});
+    let response = person(context, role, Method::POST, &path, Some(&body)).await?;
+    response.expect_status(200)?;
+
+    let path = format!("/v0/steward/agents/{id}/credential");
+    let response = context
+        .people()
+        .post(&path)
+        .bearer(context.credential(role)?)
+        .idempotency_key(&context.idempotency_key()?)
+        .secret_fields(&["/token"])
+        .send()
+        .await?;
+    response.expect_status(201)?;
+    let issued: Issued = response.json()?;
+    let token = context.secret(&issued.token);
+    Ok(Agent { id, token })
+}
