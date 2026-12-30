@@ -185,7 +185,11 @@ impl HttpClient {
 fn cause(error: &(dyn StdError + 'static)) -> String {
     let mut next = Some(error);
     while let Some(current) = next {
-        if let Some(io) = current.downcast_ref::<io::Error>() {
+        if let Some(mut io) = current.downcast_ref::<io::Error>() {
+            // The connector wraps the TLS layer's error in a second `io::Error`.
+            while let Some(inner) = io.get_ref().and_then(|e| e.downcast_ref::<io::Error>()) {
+                io = inner;
+            }
             let tls = io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>());
             return match tls {
                 Some(rustls::Error::InvalidCertificate(_)) => {
