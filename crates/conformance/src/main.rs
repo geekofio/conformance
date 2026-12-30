@@ -17,26 +17,44 @@ use geekofio_conformance::{
 #[derive(Parser)]
 #[command(
     version,
-    after_help = "Exit status: 0 if a test passed in every selected list and none failed or \
-                  errored; 1 if any failed; 2 if the command was wrong, nothing was checked in a \
-                  selected list, or a test could not be judged (no connection, a timeout, an \
-                  unreadable answer). Tests that cannot be driven yet are listed as not run and \
-                  do not count as checked."
+    after_help = "A test that writes runs only if GET /v0/published says the gateway is a test \
+                  instance, at each base URL if they differ.\n\n\
+                  Exit status: 0 if every selected test the suite can drive ran and passed; 1 if \
+                  any failed; otherwise 2: the command was wrong, nothing was checked in a \
+                  selected list, a test was errored (no connection, a timeout, an unreadable \
+                  answer) or the run is incomplete. It is incomplete if a test was not run, \
+                  because it lacks a credential or would write where it may not, or if the gateway \
+                  answered no_executor, which reports the test as not built. A test the suite \
+                  cannot drive yet is listed and counted as not checked, and does not change the \
+                  status."
 )]
 struct Args {
-    /// The gateway's base URL, http or https
+    /// The gateway's base URL for agents, and for people too unless --people-url is given
     ///
-    /// https trusts the system's root certificates, or only those in SSL_CERT_FILE or
-    /// SSL_CERT_DIR if either is set.
+    /// http or https. https trusts the system's root certificates, or only those in
+    /// SSL_CERT_FILE or SSL_CERT_DIR if either is set.
     #[arg(verbatim_doc_comment)]
     base_url: String,
 
-    /// Send the token held in the environment variable VARIABLE as credential NAME (repeatable)
-    #[arg(long = "credential", value_name = "NAME=VARIABLE")]
+    /// The gateway's base URL for people, if it differs
+    #[arg(long, value_name = "URL")]
+    people_url: Option<String>,
+
+    /// Take a role's token from the environment variable VARIABLE (repeatable)
+    ///
+    /// NAME is steward, lease-holder or role-holder. The role-holder is a different person from
+    /// the other two. A test that lacks one it needs is not run.
+    #[arg(
+        long = "credential",
+        value_name = "NAME=VARIABLE",
+        verbatim_doc_comment
+    )]
     credentials: Vec<String>,
 
     /// Which list of tests to run
-    #[arg(long, value_enum, default_value_t = Selection::Core)]
+    ///
+    /// required is core and interface, which every gateway must pass.
+    #[arg(long, value_enum, default_value_t = Selection::Required)]
     list: Selection,
 
     /// Run the runner's self-tests instead of a list
@@ -71,9 +89,11 @@ struct Args {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Selection {
+    Required,
     Core,
+    Interface,
     Reference,
-    Both,
+    All,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -108,10 +128,17 @@ fn execute(args: Args) -> Result<u8, String> {
         vec![List::Selftest]
     } else {
         match args.list {
+            Selection::Required => vec![List::Core, List::Interface],
             Selection::Core => vec![List::Core],
+            Selection::Interface => vec![List::Interface],
             Selection::Reference => vec![List::Reference],
-            Selection::Both => vec![List::Core, List::Reference],
+            Selection::All => vec![List::Core, List::Interface, List::Reference],
         }
+    };
+    let agents = BaseUrl::parse(&args.base_url).map_err(|e| e.to_string())?;
+    let people = match &args.people_url {
+        Some(url) => BaseUrl::parse(url).map_err(|e| format!("--people-url: {e}"))?,
+        None => agents.clone(),
     };
     let log = args.verbose.then(|| {
         Box::new(|line: &str| {
@@ -120,7 +147,8 @@ fn execute(args: Args) -> Result<u8, String> {
         }) as LogSink
     });
     let config = Config {
-        base: BaseUrl::parse(&args.base_url).map_err(|e| e.to_string())?,
+        agents,
+        people,
         lists,
         filter: args.filter,
         timeout: Duration::from_secs(args.timeout),

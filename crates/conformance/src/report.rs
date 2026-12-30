@@ -2,24 +2,32 @@
 //!
 //! ```json
 //! {
-//!   "schemaVersion": 1,
+//!   "schemaVersion": 2,
 //!   "runner": {"name": "geekofio-conformance", "version": "0.1.0"},
-//!   "lists": ["core"],
+//!   "lists": ["core", "interface"],
 //!   "filter": [],
 //!   "run": {"startedAtUnixSeconds": 0, "durationMillis": 0},
 //!   "tests": [{
 //!     "id": "", "list": "core", "title": "", "basis": "",
-//!     "outcome": "passed | failed | errored | notRun",
+//!     "outcome": "passed | failed | errored | notBuilt | notRun",
 //!     "reason": null,
 //!     "request": {"method": "GET", "path": "/"}
 //!   }],
-//!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notRun": 0}},
-//!   "nothingChecked": ["core"]
+//!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notBuilt": 0, "notRun": 0}},
+//!   "nothingChecked": ["core"],
+//!   "notDrivable": 0,
+//!   "incomplete": {"writesRefused": 0, "missingCredential": 0, "notBuilt": 0}
 //! }
 //! ```
 //!
 //! `run` is there only with --run-time. `reason` and `request` are null when there is none.
-//! `nothingChecked` names each selected list in which no test passed or failed.
+//! `nothingChecked` names each selected list in which no test passed or failed. `notDrivable`
+//! counts the selected tests the suite cannot drive yet: they were not checked, and are not held
+//! against the gateway. `incomplete` counts the selected tests that got no verdict in this run,
+//! by why; all zeros if none.
+//!
+//! Version 2 adds the `interface` list, the `notBuilt` outcome and count, `notDrivable` and
+//! `incomplete`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -28,7 +36,7 @@ use serde::Serialize;
 
 use crate::model::{List, RequestLine};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +44,8 @@ pub enum Outcome {
     Passed,
     Failed,
     Errored,
+    /// The gateway has not built what the test needs, so it is not judged.
+    NotBuilt,
     NotRun,
 }
 
@@ -48,6 +58,47 @@ pub struct TestResult {
     pub outcome: Outcome,
     pub reason: Option<String>,
     pub request: Option<RequestLine>,
+    #[serde(skip)]
+    pub(crate) gap: Option<Gap>,
+}
+
+/// Why a test was not run.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Gap {
+    WritesRefused,
+    MissingCredential,
+    /// From the registry alone: nothing a gateway answers may excuse a test.
+    NotDrivable,
+}
+
+/// The selected tests that got no verdict in this run, though the suite can drive them.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Incomplete {
+    pub writes_refused: usize,
+    pub missing_credential: usize,
+    pub not_built: usize,
+}
+
+impl Incomplete {
+    pub fn total(&self) -> usize {
+        self.writes_refused + self.missing_credential + self.not_built
+    }
+
+    /// Each count that is not zero, in words.
+    fn reasons(&self) -> String {
+        let parts = [
+            (self.writes_refused, "may not write to this gateway"),
+            (self.missing_credential, "without a credential"),
+            (self.not_built, "not built by the gateway"),
+        ];
+        let named: Vec<String> = parts
+            .iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, why)| format!("{count} {why}"))
+            .collect();
+        named.join(", ")
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -56,6 +107,7 @@ pub struct Counts {
     pub passed: usize,
     pub failed: usize,
     pub errored: usize,
+    pub not_built: usize,
     pub not_run: usize,
 }
 
@@ -84,18 +136,30 @@ pub struct Report {
     pub tests: Vec<TestResult>,
     pub summary: BTreeMap<List, Counts>,
     pub nothing_checked: Vec<List>,
+    pub not_drivable: usize,
+    pub incomplete: Incomplete,
 }
 
 impl Report {
     pub(crate) fn new(lists: Vec<List>, filter: Vec<String>, tests: Vec<TestResult>) -> Self {
         let mut summary: BTreeMap<List, Counts> =
             lists.iter().map(|l| (*l, Counts::default())).collect();
+        let mut incomplete = Incomplete::default();
+        let mut not_drivable = 0;
         for test in &tests {
+            match test.gap {
+                Some(Gap::WritesRefused) => incomplete.writes_refused += 1,
+                Some(Gap::MissingCredential) => incomplete.missing_credential += 1,
+                Some(Gap::NotDrivable) => not_drivable += 1,
+                None => {}
+            }
+            incomplete.not_built += usize::from(test.outcome == Outcome::NotBuilt);
             let counts = summary.entry(test.list).or_default();
             match test.outcome {
                 Outcome::Passed => counts.passed += 1,
                 Outcome::Failed => counts.failed += 1,
                 Outcome::Errored => counts.errored += 1,
+                Outcome::NotBuilt => counts.not_built += 1,
                 Outcome::NotRun => counts.not_run += 1,
             }
         }
@@ -116,15 +180,18 @@ impl Report {
             tests,
             summary,
             nothing_checked,
+            not_drivable,
+            incomplete,
         }
     }
 
-    /// 1 if a test failed, else 2 if one could not be judged or a list had nothing checked,
-    /// else 0.
+    /// 0 only if every selected test the suite can drive ran and passed, and something was
+    /// checked in every selected list. 1 if a test failed, else 2.
     pub fn exit_code(&self) -> u8 {
+        let unjudged = self.incomplete.total() > 0 || self.summary.values().any(|c| c.errored > 0);
         if self.summary.values().any(|c| c.failed > 0) {
             1
-        } else if !self.nothing_checked.is_empty() || self.summary.values().any(|c| c.errored > 0) {
+        } else if unjudged || !self.nothing_checked.is_empty() {
             2
         } else {
             0
@@ -143,9 +210,10 @@ impl Report {
                 Outcome::Passed => "passed",
                 Outcome::Failed => "FAILED",
                 Outcome::Errored => "ERRORED",
+                Outcome::NotBuilt => "not built",
                 Outcome::NotRun => "not run",
             };
-            let _ = write!(out, "{label:<8} {}  {}", test.id, test.title);
+            let _ = write!(out, "{label:<9} {}  {}", test.id, test.title);
             if let Some(reason) = &test.reason {
                 let _ = write!(out, ": {reason}");
             }
@@ -158,17 +226,35 @@ impl Report {
         for (list, c) in &self.summary {
             let _ = writeln!(
                 out,
-                "{}: {} passed, {} failed, {} errored, {} not run",
+                "{}: {} passed, {} failed, {} errored, {} not built, {} not run",
                 list.name(),
                 c.passed,
                 c.failed,
                 c.errored,
+                c.not_built,
                 c.not_run
             );
         }
         if !self.nothing_checked.is_empty() {
             let names: Vec<&str> = self.nothing_checked.iter().map(|l| l.name()).collect();
             let _ = writeln!(out, "nothing was checked in: {}", names.join(", "));
+        }
+        if self.not_drivable > 0 {
+            let _ = writeln!(
+                out,
+                "not checked: {} of {} tests cannot be driven yet",
+                self.not_drivable,
+                self.tests.len()
+            );
+        }
+        if self.incomplete.total() > 0 {
+            let _ = writeln!(
+                out,
+                "incomplete: {} of {} tests were not run or not built: {}",
+                self.incomplete.total(),
+                self.tests.len(),
+                self.incomplete.reasons()
+            );
         }
         if self.lists.contains(&List::Selftest) {
             out.push_str("The self-test says nothing about whether a gateway conforms.\n");

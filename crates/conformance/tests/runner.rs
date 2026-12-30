@@ -4,36 +4,37 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{ISSUED, StandIn};
+use common::{ISSUED, StandIn, reads, report};
 use geekofio_conformance::{
-    BaseUrl, Config, Context, Credentials, List, Outcome, Registry, RegistryError, Report,
-    RunError, Status, Stop, Test, TestFn, TestFuture, run,
+    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Registry, RegistryError,
+    Report, RunError, Status, Test, TestFn, TestFuture, run,
 };
 use serde_json::Value;
 
+/// A read-only test that needs no credential.
 fn case(id: &'static str, list: List, status: Status) -> Test {
     Test {
         id,
         list,
         title: "a runner test",
         basis: "none",
+        effect: Effect::ReadOnly,
+        phase: Phase::Normal,
+        needs: &[],
         status,
     }
 }
 
 fn config(url: &str) -> Config {
     Config {
-        base: BaseUrl::parse(url).unwrap(),
+        agents: BaseUrl::parse(url).unwrap(),
+        people: BaseUrl::parse(url).unwrap(),
         lists: vec![List::Core, List::Reference],
         filter: Vec::new(),
         timeout: Duration::from_secs(30),
         credentials: Credentials::default(),
         log: None,
     }
-}
-
-async fn report(tests: Vec<Test>, config: &Config) -> Report {
-    run(&Registry::new(tests).unwrap(), config).await.unwrap()
 }
 
 async fn one(body: TestFn, url: &str) -> Report {
@@ -52,27 +53,31 @@ fn assert_result(report: &Report, outcome: Outcome, reason: &str, path: &str) {
 
 fn slow<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
-        context.get("/slow").send().await?;
+        context.agents().get("/slow").send().await?;
         Ok(())
     })
 }
 
 fn large<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
-        context.get("/large?q=1").send().await?;
+        context.agents().get("/large?q=1").send().await?;
         Ok(())
     })
 }
 
 fn not_json<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
-        context.get("/text").send().await?.json::<Value>()?;
+        let call = context.agents().get("/text");
+        call.send().await?.json::<Value>()?;
         Ok(())
     })
 }
 
 fn redirected<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
-    Box::pin(async move { context.get("/redirect").send().await?.expect_status(200) })
+    Box::pin(async move {
+        let call = context.agents().get("/redirect");
+        call.send().await?.expect_status(200)
+    })
 }
 
 fn posts<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
@@ -80,6 +85,7 @@ fn posts<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         for _ in 0..2 {
             let key = context.idempotency_key()?;
             context
+                .agents()
                 .post("/selftest/ok")
                 .idempotency_key(&key)
                 .json(&serde_json::json!({"a": 1}))
@@ -95,19 +101,13 @@ fn leaks<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         let issued = context.secret(ISSUED);
         let response = context
+            .agents()
             .get("/selftest/refused")
             .bearer(&issued)
             .send()
             .await?;
         let body: Value = response.json()?;
         Err(response.fail(format!("the body was {body}")))
-    })
-}
-
-fn needs_token<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
-    Box::pin(async move {
-        context.credential("steward")?;
-        Ok(())
     })
 }
 
@@ -161,8 +161,15 @@ async fn a_redirect_is_not_followed() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_post_carries_json_and_a_fresh_key() {
     let server = StandIn::start();
-    assert_eq!(one(posts, &server.url).await.exit_code(), 0);
-    let seen = server.seen();
+    let test = Test {
+        effect: Effect::Writes,
+        ..case("T1", List::Core, Status::Implemented(posts))
+    };
+    let mut config = config(&server.url);
+    config.lists = vec![List::Core];
+    assert_eq!(report(vec![test], &config).await.exit_code(), 0);
+    let mut seen = server.seen();
+    assert_eq!(seen.remove(0).path, "/v0/published");
     assert_eq!(seen[0].method, "POST");
     assert_eq!(seen[0].content_type.as_deref(), Some("application/json"));
     assert_eq!(seen[0].body_bytes, 7);
@@ -181,22 +188,7 @@ async fn a_secret_a_test_puts_in_its_reason_is_redacted() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_missing_credential_is_errored_and_says_how_to_give_it() {
-    let server = StandIn::start();
-    let report = one(needs_token, &server.url).await;
-    let result = &report.tests[0];
-    assert_eq!(result.outcome, Outcome::Errored);
-    assert!(
-        result
-            .reason
-            .as_ref()
-            .unwrap()
-            .ends_with("pass --credential steward=VARIABLE")
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_test_that_cannot_be_driven_is_reported_and_does_not_fail_the_run() {
+async fn a_test_that_cannot_be_driven_is_reported_and_does_not_change_the_status() {
     let server = StandIn::start();
     let waiting = || {
         case(
@@ -205,19 +197,26 @@ async fn a_test_that_cannot_be_driven_is_reported_and_does_not_fail_the_run() {
             Status::NotDrivable("no operation yet"),
         )
     };
-    let passing = |list| case("T1", list, Status::Implemented(posts));
+    let passing = |list| case("T1", list, Status::Implemented(reads));
     let tests = vec![passing(List::Reference), waiting()];
     let mut config = config(&server.url);
     config.lists = vec![List::Reference];
     let both = report(tests, &config).await;
     assert_eq!(both.exit_code(), 0);
+    assert_eq!(both.not_drivable, 1);
+    assert_eq!(both.incomplete.total(), 0);
+    let line = "not checked: 1 of 2 tests cannot be driven yet\n";
+    assert!(both.to_text().contains(line), "{}", both.to_text());
+    assert!(!both.to_text().contains("incomplete"));
+    let json: Value = serde_json::from_str(&both.to_json().unwrap()).unwrap();
+    assert_eq!(json["notDrivable"], 1);
     assert!(both.nothing_checked.is_empty());
     assert!(!both.to_text().contains("nothing was checked"));
     assert_eq!(both.tests[1].outcome, Outcome::NotRun);
     assert_eq!(both.tests[1].reason.as_deref(), Some("no operation yet"));
     assert_eq!(both.summary[&List::Reference].not_run, 1);
-    assert!(both.to_text().contains("not run  T2"));
-    assert!(both.to_text().contains("0 errored, 1 not run"));
+    assert!(both.to_text().contains("not run   T2"));
+    assert!(both.to_text().contains("0 errored, 0 not built, 1 not run"));
 
     let alone = report(vec![waiting()], &config).await;
     assert_eq!(alone.exit_code(), 2);
@@ -232,7 +231,7 @@ async fn a_test_that_cannot_be_driven_is_reported_and_does_not_fail_the_run() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_list_in_which_nothing_ran_is_named_and_exits_2() {
     let server = StandIn::start();
-    let passing = || case("T1", List::Core, Status::Implemented(posts));
+    let passing = || case("T1", List::Core, Status::Implemented(reads));
     let waiting = case("T2", List::Reference, Status::NotDrivable("none"));
     for tests in [vec![passing(), waiting], vec![passing()]] {
         let report = report(tests, &config(&server.url)).await;
@@ -305,8 +304,8 @@ fn the_shipped_registry_holds_no_conformance_case() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stopped_test_without_a_request_has_none() {
-    fn stops<'a>(_: &'a Context<'a>) -> TestFuture<'a> {
-        Box::pin(async { Err(Stop::failed("no reason to ask")) })
+    fn stops<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+        Box::pin(async move { Err(context.failed("no reason to ask")) })
     }
     let server = StandIn::start();
     let report = one(stops, &server.url).await;

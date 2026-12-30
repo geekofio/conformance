@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use common::{AWKWARD, ISSUED, StandIn, closed_url};
 use geekofio_conformance::{
-    BaseUrl, Config, Context, Credentials, List, Outcome, Registry, Status, Test, TestFn,
-    TestFuture, run,
+    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Registry, Role, Status,
+    Test, TestFn, TestFuture, run,
 };
 use serde_json::Value;
 
@@ -18,10 +18,20 @@ const TOKEN: &str = "tok/7f3a&9c1e<55d0-4b2a9d";
 
 /// Runs one test and gives its outcome and all it wrote: log, text report and JSON report.
 async fn everything(body: TestFn, url: &str) -> (Outcome, String) {
+    everything_as(Effect::ReadOnly, body, url).await
+}
+
+/// As `everything`, for a test that posts.
+async fn everything_writing(body: TestFn, url: &str) -> (Outcome, String) {
+    everything_as(Effect::Writes, body, url).await
+}
+
+async fn everything_as(effect: Effect, body: TestFn, url: &str) -> (Outcome, String) {
     let lines = Rc::new(RefCell::new(String::new()));
     let sink = lines.clone();
     let config = Config {
-        base: BaseUrl::parse(url).unwrap(),
+        agents: BaseUrl::parse(url).unwrap(),
+        people: BaseUrl::parse(url).unwrap(),
         lists: vec![List::Core],
         filter: Vec::new(),
         timeout: Duration::from_secs(30),
@@ -37,6 +47,9 @@ async fn everything(body: TestFn, url: &str) -> (Outcome, String) {
         list: List::Core,
         title: "a secrets test",
         basis: "none",
+        effect,
+        phase: Phase::Normal,
+        needs: &[Role::Steward],
         status: Status::Implemented(body),
     };
     let report = run(&Registry::new(vec![test]).unwrap(), &config)
@@ -53,8 +66,9 @@ fn assert_token_absent(all: &str) {
 }
 
 async fn send<'a>(context: &'a Context<'a>, path: &str) -> TestResult {
-    let token = context.credential("steward")?;
-    context.get(path).bearer(token).no_secrets().send().await?;
+    let token = context.credential(Role::Steward)?;
+    let call = context.agents().get(path).bearer(token);
+    call.no_secrets().send().await?;
     Ok(())
 }
 
@@ -105,6 +119,7 @@ async fn a_failed_request_does_not_print_the_credential() {
 fn issued<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         let answer = context
+            .agents()
             .post("/token")
             .secret_fields(&["/token"])
             .send()
@@ -117,7 +132,7 @@ fn issued<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 
 fn undeclared<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
-        context.post("/token").send().await?;
+        context.agents().post("/token").send().await?;
         Ok(())
     })
 }
@@ -125,6 +140,7 @@ fn undeclared<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 fn misdeclared<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         context
+            .agents()
             .post("/token")
             .secret_fields(&["/accessToken"])
             .send()
@@ -136,7 +152,7 @@ fn misdeclared<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 #[tokio::test(flavor = "current_thread")]
 async fn a_declared_secret_in_an_answer_is_never_written() {
     let server = StandIn::start();
-    let (outcome, all) = everything(issued, &server.url).await;
+    let (outcome, all) = everything_writing(issued, &server.url).await;
     assert_eq!(outcome, Outcome::Failed);
     assert!(all.contains(r#"body: {"token":"[secret]"}"#), "{all}");
     assert!(all.contains(r#"got {"token":"[redacted]"}"#), "{all}");
@@ -146,6 +162,7 @@ async fn a_declared_secret_in_an_answer_is_never_written() {
 fn awkward<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         let answer = context
+            .agents()
             .post("/awkward")
             .secret_fields(&["/keys/*/value", "/refreshToken"])
             .send()
@@ -167,7 +184,7 @@ fn awkward<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 #[tokio::test(flavor = "current_thread")]
 async fn a_declared_secret_with_control_characters_is_never_written() {
     let server = StandIn::start();
-    let (outcome, all) = everything(awkward, &server.url).await;
+    let (outcome, all) = everything_writing(awkward, &server.url).await;
     assert_eq!(outcome, Outcome::Failed);
     let masked = r#"body: {"keys":[{"value":"[secret]"},{"value":"[secret]"},{"value":"[secret]"},{"value":"[secret]"}],"refreshToken":"[secret]"}"#;
     assert!(all.contains(masked), "{all}");
@@ -191,6 +208,7 @@ async fn a_declared_secret_with_control_characters_is_never_written() {
 fn code<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         let answer = context
+            .agents()
             .post("/code")
             .secret_fields(&["/code"])
             .send()
@@ -204,7 +222,7 @@ fn code<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 #[tokio::test(flavor = "current_thread")]
 async fn a_declared_number_is_redacted_wherever_else_it_appears() {
     let server = StandIn::start();
-    let (outcome, all) = everything(code, &server.url).await;
+    let (outcome, all) = everything_writing(code, &server.url).await;
     assert_eq!(outcome, Outcome::Failed);
     let masked =
         r#"body: {"again":[redacted],"code":"[secret]","note":"[redacted] or [redacted]"}"#;
@@ -222,7 +240,8 @@ async fn a_declared_number_is_redacted_wherever_else_it_appears() {
 fn one_character<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         context.secret("e");
-        context.get("/selftest/ok").no_secrets().send().await?;
+        let call = context.agents().get("/selftest/ok");
+        call.no_secrets().send().await?;
         Ok(())
     })
 }
@@ -236,7 +255,8 @@ async fn a_very_short_secret_leaves_the_marker_whole() {
 
 fn empty_list<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
-        context.post("/token").secret_fields(&[]).send().await?;
+        let call = context.agents().post("/token");
+        call.secret_fields(&[]).send().await?;
         Ok(())
     })
 }
@@ -244,6 +264,7 @@ fn empty_list<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 fn both_declarations<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         context
+            .agents()
             .post("/token")
             .secret_fields(&["/token"])
             .no_secrets()
@@ -257,21 +278,26 @@ fn both_declarations<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 async fn a_body_is_not_logged_unless_the_call_says_what_is_safe() {
     let server = StandIn::start();
     for body in [undeclared, empty_list, both_declarations] {
-        let (_, all) = everything(body, &server.url).await;
+        let (_, all) = everything_writing(body, &server.url).await;
         assert!(all.contains("POST /token -> 201"), "{all}");
         assert!(!all.contains("body:"), "{all}");
         assert!(!all.contains(ISSUED), "{all}");
     }
 
-    let (_, all) = everything(misdeclared, &server.url).await;
+    let (_, all) = everything_writing(misdeclared, &server.url).await;
     assert!(all.contains("body withheld"), "{all}");
     assert!(!all.contains(ISSUED), "{all}");
 }
 
 fn panics<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
-        let token = context.credential("steward")?;
-        context.get("/selftest/ok").bearer(token).send().await?;
+        let token = context.credential(Role::Steward)?;
+        context
+            .agents()
+            .get("/selftest/ok")
+            .bearer(token)
+            .send()
+            .await?;
         panic!("{TOKEN}")
     })
 }

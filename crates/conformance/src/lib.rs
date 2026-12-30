@@ -2,21 +2,26 @@
 
 #![forbid(unsafe_code)]
 
+mod call;
 mod client;
 mod context;
 mod credentials;
+mod guard;
 mod model;
 mod redact;
 mod report;
 mod run;
 mod selftest;
+mod wait;
 
+pub use call::{Call, Response};
 pub use client::{BaseUrl, BaseUrlError};
-pub use context::{Call, Context, Response};
-pub use credentials::{CredentialError, Credentials, Secret};
+pub use context::{Client, Context};
+pub use credentials::{CredentialError, Credentials, Role, Secret};
 pub use hyper::Method;
 pub use model::{
-    List, Registry, RegistryError, RequestLine, Status, Stop, Test, TestFn, TestFuture,
+    Effect, List, Phase, Registry, RegistryError, RequestLine, Status, Stop, Test, TestFn,
+    TestFuture,
 };
-pub use report::{Counts, Outcome, Report, RunTime, SCHEMA_VERSION, TestResult};
+pub use report::{Counts, Incomplete, Outcome, Report, RunTime, SCHEMA_VERSION, TestResult};
 pub use run::{Config, LogSink, RunError, run};

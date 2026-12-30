@@ -5,11 +5,12 @@ use std::task::Poll;
 use std::time::Duration;
 
 use crate::client::{BaseUrl, HttpClient};
-use crate::context::Context;
-use crate::credentials::Credentials;
-use crate::model::{List, Registry, Status, Stop, StopKind, Test, TestFn};
+use crate::context::{Context, Record};
+use crate::credentials::{Credentials, Role};
+use crate::guard;
+use crate::model::{Effect, List, Registry, RequestLine, Status, Stop, StopKind, Test, TestFn};
 use crate::redact::Redactor;
-use crate::report::{Outcome, Report, TestResult};
+use crate::report::{Gap, Outcome, Report, TestResult};
 
 const REASON_CHARS: usize = 500;
 
@@ -17,7 +18,10 @@ const REASON_CHARS: usize = 500;
 pub type LogSink = Box<dyn Fn(&str)>;
 
 pub struct Config {
-    pub base: BaseUrl,
+    /// Where agents call.
+    pub agents: BaseUrl,
+    /// Where people call. It may be the same as `agents`.
+    pub people: BaseUrl,
     pub lists: Vec<List>,
     /// Test IDs to run. Empty means every test in the lists.
     pub filter: Vec<String>,
@@ -41,11 +45,11 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::NoTests => f.write_str(
-                "there are no tests in the selected list, so nothing was checked; \
+                "there are no tests in the selected lists, so nothing was checked; \
                  the suite has no conformance cases yet",
             ),
             RunError::UnknownTest => {
-                f.write_str("a --filter value is not the ID of a test in the selected list")
+                f.write_str("a --filter value is not the ID of a test in the selected lists")
             }
             RunError::CleartextCredentials => f.write_str(
                 "credentials are not sent over plain http except to this machine; use https",
@@ -69,12 +73,142 @@ async fn unwound<'a>(body: TestFn, context: &'a Context<'a>) -> Option<Result<()
     .await
 }
 
-/// Runs the selected tests one at a time, in registry order: they share the gateway's state.
+struct Verdict {
+    outcome: Outcome,
+    reason: Option<String>,
+    request: Option<RequestLine>,
+    gap: Option<Gap>,
+}
+
+impl Verdict {
+    fn not_run(gap: Gap, reason: String) -> Self {
+        Verdict {
+            outcome: Outcome::NotRun,
+            reason: Some(reason),
+            request: None,
+            gap: Some(gap),
+        }
+    }
+
+    fn stopped(stop: Stop) -> Self {
+        Verdict {
+            outcome: match stop.kind {
+                StopKind::Failed => Outcome::Failed,
+                StopKind::Errored => Outcome::Errored,
+                StopKind::NotBuilt => Outcome::NotBuilt,
+            },
+            reason: Some(stop.reason),
+            request: stop.request,
+            gap: None,
+        }
+    }
+}
+
+/// The verdict on a test that has run. A failure or an error it met decides, whatever it
+/// returned: failed first, then errored, then not built.
+fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
+    let result = result.unwrap_or_else(|| {
+        Err(Stop::errored(
+            "the test panicked; this is a bug in the runner",
+        ))
+    });
+    let returned = result.err().filter(|stop| stop.kind != StopKind::NotBuilt);
+    let met = [
+        returned,
+        record.failed.get().cloned(),
+        record.errored.get().cloned(),
+    ];
+    let worst = met
+        .into_iter()
+        .flatten()
+        .min_by_key(|stop| stop.kind != StopKind::Failed);
+    if let Some(stop) = worst {
+        return Verdict::stopped(stop);
+    }
+    match record.not_built.get() {
+        Some(request) => Verdict::stopped(Stop::not_built().at(request)),
+        None => Verdict {
+            outcome: Outcome::Passed,
+            reason: None,
+            request: None,
+            gap: None,
+        },
+    }
+}
+
+/// What the tests of one run share.
+struct Run<'a> {
+    agents: HttpClient,
+    people: HttpClient,
+    config: &'a Config,
+    redactor: Redactor,
+}
+
+impl Run<'_> {
+    fn context(&self, id: &'static str, effect: Effect, needs: &'static [Role]) -> Context<'_> {
+        Context {
+            id,
+            effect,
+            needs,
+            agents: &self.agents,
+            people: &self.people,
+            credentials: &self.config.credentials,
+            redactor: &self.redactor,
+            log: self.config.log.as_deref(),
+            record: Record::default(),
+        }
+    }
+
+    async fn guard(&self) -> Result<(), String> {
+        let context = self.context("test-instance", Effect::ReadOnly, &[]);
+        let one_url = self.config.agents == self.config.people;
+        guard::check(&context, one_url).await
+    }
+
+    async fn execute(&self, test: &Test, body: TestFn) -> Verdict {
+        let context = self.context(test.id, test.effect, test.needs);
+        let result = unwound(body, &context).await;
+        judge(result, &context.record)
+    }
+
+    /// `guard` holds the answer once a writing test has asked for it.
+    async fn verdict(&self, test: &Test, guard: &mut Option<Result<(), String>>) -> Verdict {
+        let body = match test.status {
+            Status::NotDrivable(why) => {
+                return Verdict::not_run(Gap::NotDrivable, why.to_owned());
+            }
+            Status::Implemented(body) => body,
+        };
+        let missing: Vec<String> = test
+            .needs
+            .iter()
+            .filter(|&&role| self.config.credentials.get(role).is_none())
+            .map(|role| format!("`{}`", role.name()))
+            .collect();
+        if !missing.is_empty() {
+            let reason = format!("no credential for {}", missing.join(" and "));
+            return Verdict::not_run(Gap::MissingCredential, reason);
+        }
+        if test.effect == Effect::Writes {
+            if guard.is_none() {
+                *guard = Some(self.guard().await);
+            }
+            if let Some(Err(why)) = guard {
+                return Verdict::not_run(Gap::WritesRefused, why.clone());
+            }
+        }
+        self.execute(test, body).await
+    }
+}
+
+/// Runs the selected tests one at a time, by phase and then registry order: they share the
+/// gateway's state.
 ///
 /// A test that panics is reported as errored. The caller's panic hook still sees the message,
 /// unredacted, so a program that prints reports installs one that does not print it.
 pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunError> {
-    if config.base.exposes_tokens() && !config.credentials.is_empty() {
+    let exposed = config.agents.exposes_tokens() || config.people.exposes_tokens();
+    if exposed && !config.credentials.is_empty() {
         return Err(RunError::CleartextCredentials);
     }
     let in_lists: Vec<&Test> = registry
@@ -86,60 +220,44 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
     if !config.filter.iter().all(known) {
         return Err(RunError::UnknownTest);
     }
-    let selected: Vec<&Test> = in_lists
+    let mut selected: Vec<&Test> = in_lists
         .into_iter()
         .filter(|test| config.filter.is_empty() || config.filter.iter().any(|id| id == test.id))
         .collect();
     if selected.is_empty() {
         return Err(RunError::NoTests);
     }
+    selected.sort_by_key(|test| test.phase);
 
-    let client = HttpClient::new(config.base.clone(), config.timeout).map_err(RunError::Client)?;
-    let redactor = Redactor::default();
+    let client =
+        |base: &BaseUrl| HttpClient::new(base.clone(), config.timeout).map_err(RunError::Client);
+    let shared = Run {
+        agents: client(&config.agents)?,
+        people: client(&config.people)?,
+        config,
+        redactor: Redactor::default(),
+    };
     for secret in config.credentials.secrets() {
-        redactor.add(secret.expose());
+        shared.redactor.add(secret.expose());
     }
 
+    let mut guard = None;
     let mut results = Vec::with_capacity(selected.len());
     for test in selected {
-        let (outcome, reason, request) = match test.status {
-            Status::NotDrivable(why) => (Outcome::NotRun, Some(why.to_owned()), None),
-            Status::Implemented(body) => {
-                let context = Context {
-                    id: test.id,
-                    client: &client,
-                    credentials: &config.credentials,
-                    redactor: &redactor,
-                    log: config.log.as_deref(),
-                };
-                match unwound(body, &context).await {
-                    None => (
-                        Outcome::Errored,
-                        Some("the test panicked; this is a bug in the runner".to_owned()),
-                        None,
-                    ),
-                    Some(Ok(())) => (Outcome::Passed, None, None),
-                    Some(Err(stop)) => {
-                        let outcome = match stop.kind {
-                            StopKind::Failed => Outcome::Failed,
-                            StopKind::Errored => Outcome::Errored,
-                        };
-                        (outcome, Some(stop.reason), stop.request)
-                    }
-                }
-            }
-        };
+        let verdict = shared.verdict(test, &mut guard).await;
+        let clean = |text: &str| shared.redactor.clean(text, REASON_CHARS);
         results.push(TestResult {
             id: test.id,
             list: test.list,
             title: test.title,
             basis: test.basis,
-            outcome,
-            reason: reason.map(|r| redactor.clean(&r, REASON_CHARS)),
-            request: request.map(|mut r| {
-                r.path = redactor.clean(&r.path, REASON_CHARS);
+            outcome: verdict.outcome,
+            reason: verdict.reason.map(|r| clean(&r)),
+            request: verdict.request.map(|mut r| {
+                r.path = clean(&r.path);
                 r
             }),
+            gap: verdict.gap,
         });
     }
     Ok(Report::new(
