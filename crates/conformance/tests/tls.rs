@@ -30,7 +30,7 @@ fn openssl(directory: &Path, args: &str) {
         .args(args.split(' '))
         .current_dir(directory)
         .output()
-        .expect("this test needs the openssl program");
+        .unwrap();
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "openssl {args}: {errors}");
 }
@@ -129,6 +129,16 @@ fn run(url: &str, trusted: Option<&Path>) -> Output {
 
 #[test]
 fn a_request_arrives_only_over_a_certificate_that_is_trusted() {
+    if Command::new("openssl").arg("version").output().is_err() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the TLS test needs the openssl program, and CI must not skip it"
+        );
+        // The macros' output is captured for a passing test, and this has to be seen.
+        let skipped = "SKIPPED: the TLS test needs the openssl program";
+        let _ = writeln!(std::io::stderr(), "{skipped}");
+        return;
+    }
     let directory = certificates();
     let (url, requests) = listen(&directory);
 
