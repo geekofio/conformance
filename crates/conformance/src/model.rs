@@ -1,0 +1,127 @@
+use std::collections::HashSet;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+use serde::Serialize;
+
+use crate::context::Context;
+
+pub type TestFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Stop>> + 'a>>;
+pub type TestFn = for<'a> fn(&'a Context<'a>) -> TestFuture<'a>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum List {
+    Core,
+    Reference,
+    /// Proves the runner against a stand-in server and says nothing about a gateway.
+    Selftest,
+}
+
+impl List {
+    pub fn name(self) -> &'static str {
+        match self {
+            List::Core => "core",
+            List::Reference => "reference",
+            List::Selftest => "selftest",
+        }
+    }
+}
+
+pub enum Status {
+    Implemented(TestFn),
+    NotDrivable(&'static str),
+}
+
+pub struct Test {
+    pub id: &'static str,
+    pub list: List,
+    pub title: &'static str,
+    /// The charter sentence or section the test rests on.
+    pub basis: &'static str,
+    pub status: Status,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RegistryError {
+    DuplicateId(&'static str),
+}
+
+impl fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RegistryError::DuplicateId(id) => write!(f, "two tests have the ID `{id}`"),
+        }
+    }
+}
+
+impl std::error::Error for RegistryError {}
+
+pub struct Registry {
+    tests: Vec<Test>,
+}
+
+impl Registry {
+    pub fn new(tests: Vec<Test>) -> Result<Self, RegistryError> {
+        let mut seen = HashSet::new();
+        if let Some(test) = tests.iter().find(|test| !seen.insert(test.id)) {
+            return Err(RegistryError::DuplicateId(test.id));
+        }
+        Ok(Registry { tests })
+    }
+
+    /// Every test the program ships.
+    pub fn standard() -> Result<Self, RegistryError> {
+        Registry::new(crate::selftest::tests())
+    }
+
+    pub fn tests(&self) -> &[Test] {
+        &self.tests
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RequestLine {
+    pub method: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopKind {
+    Failed,
+    Errored,
+}
+
+/// Why a test did not pass.
+#[derive(Debug)]
+pub struct Stop {
+    pub(crate) kind: StopKind,
+    pub(crate) reason: String,
+    pub(crate) request: Option<RequestLine>,
+}
+
+impl Stop {
+    /// The gateway answered, and the answer is wrong.
+    pub fn failed(reason: impl Into<String>) -> Self {
+        Stop {
+            kind: StopKind::Failed,
+            reason: reason.into(),
+            request: None,
+        }
+    }
+
+    /// The test could not tell whether the gateway is right or wrong.
+    pub fn errored(reason: impl Into<String>) -> Self {
+        Stop {
+            kind: StopKind::Errored,
+            reason: reason.into(),
+            request: None,
+        }
+    }
+
+    pub fn at(mut self, request: &RequestLine) -> Self {
+        self.request = Some(request.clone());
+        self
+    }
+}
