@@ -209,6 +209,7 @@ impl World {
                     digest: format!("{:064x}", request_id.len() + self.filed.len()),
                     state: Decision::Pending,
                     approved_at: None,
+                    reserved: false,
                     parent: caller.to_owned(),
                     subordinate: resource.id,
                     kind: json!({"name": kind.name, "actions": kind.actions}),
@@ -216,6 +217,13 @@ impl World {
                     expires_at,
                 };
                 self.filed.insert(request_id.clone(), request);
+                if self.has(Fault::ReservesWhileHeld)
+                    && let Some(parent) = self.agents.get_mut(caller)
+                    && let Some(request) = self.filed.get_mut(&request_id)
+                {
+                    parent.remaining -= budget_micros;
+                    request.reserved = true;
+                }
                 if self.has(Fault::CreatesNewKindsAtOnce) {
                     self.carry_out(&request_id);
                     return done(call_id, action, json!({}));

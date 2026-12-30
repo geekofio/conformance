@@ -58,6 +58,11 @@ impl Gateway {
         self.world.lock().unwrap().requests.clone()
     }
 
+    /// How many approved calls the gateway has yet to run.
+    pub fn approved(&self) -> usize {
+        self.world.lock().unwrap().approved()
+    }
+
     pub fn lease_state(&self) -> &'static str {
         self.world.lock().unwrap().lease_state()
     }

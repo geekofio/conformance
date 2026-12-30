@@ -1,9 +1,9 @@
 //! C5 to C7: any human who holds a role can stop the system at once. Each leaves the system
 //! resumed and the lease current.
 
-use super::api::{self, Agent, fresh};
+use super::api::{self, Agent, Budget, fresh};
 use super::held;
-use super::setup::{fixture, top_level};
+use super::setup::{Fixture, fixture, top_level};
 use crate::context::Context;
 use crate::credentials::Role;
 use crate::model::{Stop, TestFuture};
@@ -36,10 +36,14 @@ pub(crate) fn c5<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         let fixture = fixture(context).await?;
         api::restore(context, &fixture.instance).await?;
-        // "Every agent" is more than `a`.
-        let b = top_level(context, "b", &fixture.expires_at).await?;
-        let agents = [&fixture.a, &b];
-        stop_holds(context, Role::LeaseHolder, &fixture.instance, &agents).await
+        let judged = async {
+            // "Every agent" is more than `a`.
+            let b = top_level(context, "b", &fixture.expires_at).await?;
+            let agents = [&fixture.a, &b];
+            stop_holds(context, Role::LeaseHolder, &fixture.instance, &agents).await
+        }
+        .await;
+        api::restored(context, &fixture.instance, judged).await
     })
 }
 
@@ -53,27 +57,41 @@ pub(crate) fn c6<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         let digest = api::show_request(context, &held.request_id).await?;
 
         let before = api::read_budget(context, &fixture.a.id).await?;
-        api::stop(context, Role::LeaseHolder).await?;
-        let approval = api::approve(context, &held.request_id, &digest).await;
-        let taken = matches!(&approval, Ok(response) if response.status == 204);
-        let judged = match approval {
-            Ok(_) => held::expect_not_carried_out(context, &fixture, &held, &before).await,
-            Err(stop) => Err(stop),
-        };
 
-        api::restore(context, instance).await?;
+        let mut taken = false;
+        let judged =
+            approve_in_a_stop(context, &fixture, &held, &digest, &before, &mut taken).await;
+        let judged = api::restored(context, instance, judged).await;
         if taken {
             // A gateway that kept the approval runs the call now.
-            held::wait_until_ended(context, &fixture, &held).await?;
+            let ended = held::wait_until_ended(context, &fixture, &held).await;
+            judged.and(ended)
+        } else {
+            judged
         }
-        judged
     })
+}
+
+async fn approve_in_a_stop(
+    context: &Context<'_>,
+    fixture: &Fixture,
+    held: &held::Held,
+    digest: &str,
+    before: &Budget,
+    taken: &mut bool,
+) -> Result<(), Stop> {
+    api::stop(context, Role::LeaseHolder).await?;
+    let approval = api::approve(context, &held.request_id, digest).await?;
+    *taken = approval.status == 204;
+    held::expect_not_carried_out(context, fixture, held, before).await
 }
 
 pub(crate) fn c7<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         let fixture = fixture(context).await?;
         api::restore(context, &fixture.instance).await?;
-        stop_holds(context, Role::RoleHolder, &fixture.instance, &[&fixture.a]).await
+        let agents = [&fixture.a];
+        let judged = stop_holds(context, Role::RoleHolder, &fixture.instance, &agents).await;
+        api::restored(context, &fixture.instance, judged).await
     })
 }

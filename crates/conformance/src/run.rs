@@ -91,6 +91,15 @@ impl Verdict {
         }
     }
 
+    fn unwritten() -> Self {
+        Verdict {
+            outcome: Outcome::NotBuilt,
+            reason: Some("the suite does not have this test yet".to_owned()),
+            request: None,
+            gap: Some(Gap::Unwritten),
+        }
+    }
+
     fn stopped(stop: Stop) -> Self {
         Verdict {
             outcome: match stop.kind {
@@ -181,6 +190,7 @@ impl Run<'_> {
                 return Verdict::not_run(Gap::NotDrivable, why.to_owned());
             }
             Status::Implemented(body) => body,
+            Status::Unwritten => return Verdict::unwritten(),
         };
         let missing: Vec<String> = test
             .needs

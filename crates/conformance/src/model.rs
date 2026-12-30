@@ -52,6 +52,8 @@ pub enum Phase {
 pub enum Status {
     Implemented(TestFn),
     NotDrivable(&'static str),
+    /// The suite has no code for it. It is reported as not built, and the run is incomplete.
+    Unwritten,
 }
 
 pub struct Test {

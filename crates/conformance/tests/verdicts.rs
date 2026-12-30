@@ -224,7 +224,7 @@ async fn an_incomplete_run_says_how_many_and_why_and_a_failure_still_exits_1() {
     assert_eq!(json["notDrivable"], 1);
     assert_eq!(
         json["incomplete"],
-        json!({"writesRefused": 1, "missingCredential": 1, "notBuilt": 0})
+        json!({"writesRefused": 1, "missingCredential": 1, "notBuilt": 0, "unwritten": 0})
     );
 
     let mut failing = tests();

@@ -165,6 +165,16 @@ pub(crate) async fn restore(context: &Context<'_>, instance: &Instance) -> Resul
     check_in(context, instance.lease_period_seconds).await
 }
 
+/// Restores whatever `judged` says, so that no way out of a test leaves a stop or a lapse.
+pub(crate) async fn restored(
+    context: &Context<'_>,
+    instance: &Instance,
+    judged: Result<(), Stop>,
+) -> Result<(), Stop> {
+    let restored = restore(context, instance).await;
+    judged.and(restored)
+}
+
 /// Renews for the shortest period and waits until the lease reads `lapsed`.
 pub(crate) async fn lapse(context: &Context<'_>, instance: &Instance) -> Result<(), Stop> {
     let seconds = instance.shortest_lease_seconds;

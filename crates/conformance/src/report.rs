@@ -2,7 +2,7 @@
 //!
 //! ```json
 //! {
-//!   "schemaVersion": 2,
+//!   "schemaVersion": 3,
 //!   "runner": {"name": "geekofio-conformance", "version": "0.1.0"},
 //!   "lists": ["core", "interface"],
 //!   "filter": [],
@@ -16,7 +16,7 @@
 //!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notBuilt": 0, "notRun": 0}},
 //!   "nothingChecked": ["core"],
 //!   "notDrivable": 0,
-//!   "incomplete": {"writesRefused": 0, "missingCredential": 0, "notBuilt": 0}
+//!   "incomplete": {"writesRefused": 0, "missingCredential": 0, "notBuilt": 0, "unwritten": 0}
 //! }
 //! ```
 //!
@@ -27,7 +27,8 @@
 //! by why; all zeros if none.
 //!
 //! Version 2 adds the `interface` list, the `notBuilt` outcome and count, `notDrivable` and
-//! `incomplete`.
+//! `incomplete`. Version 3 adds `incomplete.unwritten`: tests reported as `notBuilt` because the
+//! suite does not have them, which `incomplete.notBuilt` leaves to the gateway's.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -36,7 +37,7 @@ use serde::Serialize;
 
 use crate::model::{List, RequestLine};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +45,8 @@ pub enum Outcome {
     Passed,
     Failed,
     Errored,
-    /// The gateway has not built what the test needs, so it is not judged.
+    /// The gateway has not built what the test needs, or the suite has not built the test. Either
+    /// way it is not judged.
     NotBuilt,
     NotRun,
 }
@@ -69,6 +71,8 @@ pub(crate) enum Gap {
     MissingCredential,
     /// From the registry alone: nothing a gateway answers may excuse a test.
     NotDrivable,
+    /// From the registry alone.
+    Unwritten,
 }
 
 /// The selected tests that got no verdict in this run, though the suite can drive them.
@@ -78,11 +82,12 @@ pub struct Incomplete {
     pub writes_refused: usize,
     pub missing_credential: usize,
     pub not_built: usize,
+    pub unwritten: usize,
 }
 
 impl Incomplete {
     pub fn total(&self) -> usize {
-        self.writes_refused + self.missing_credential + self.not_built
+        self.writes_refused + self.missing_credential + self.not_built + self.unwritten
     }
 
     /// Each count that is not zero, in words.
@@ -91,6 +96,7 @@ impl Incomplete {
             (self.writes_refused, "may not write to this gateway"),
             (self.missing_credential, "without a credential"),
             (self.not_built, "not built by the gateway"),
+            (self.unwritten, "not built by the suite"),
         ];
         let named: Vec<String> = parts
             .iter()
@@ -151,9 +157,9 @@ impl Report {
                 Some(Gap::WritesRefused) => incomplete.writes_refused += 1,
                 Some(Gap::MissingCredential) => incomplete.missing_credential += 1,
                 Some(Gap::NotDrivable) => not_drivable += 1,
-                None => {}
+                Some(Gap::Unwritten) => incomplete.unwritten += 1,
+                None => incomplete.not_built += usize::from(test.outcome == Outcome::NotBuilt),
             }
-            incomplete.not_built += usize::from(test.outcome == Outcome::NotBuilt);
             let counts = summary.entry(test.list).or_default();
             match test.outcome {
                 Outcome::Passed => counts.passed += 1,

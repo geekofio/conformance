@@ -297,7 +297,7 @@ fn two_tests_with_one_id_are_refused_at_start() {
 }
 
 #[test]
-fn the_shipped_cases_are_the_first_ten_core_tests() {
+fn the_shipped_cases_are_the_core_list_with_ten_written() {
     let registry = Registry::standard().unwrap();
     let shipped: Vec<_> = registry
         .tests()
@@ -305,7 +305,13 @@ fn the_shipped_cases_are_the_first_ten_core_tests() {
         .filter(|t| t.list != List::Selftest)
         .map(|t| (t.list, t.id))
         .collect();
-    let expected: Vec<String> = (1..=10).map(|n| format!("C{n}")).collect();
+    let written = registry
+        .tests()
+        .iter()
+        .filter(|t| matches!(t.status, Status::Implemented(_)) && t.list == List::Core)
+        .count();
+    assert_eq!(written, 10);
+    let expected: Vec<String> = (1..=40).map(|n| format!("C{n}")).collect();
     let expected: Vec<_> = expected
         .iter()
         .map(|id| (List::Core, id.as_str()))

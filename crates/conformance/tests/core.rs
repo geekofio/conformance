@@ -45,19 +45,20 @@ fn outcomes(report: &Report) -> Vec<(&str, Outcome)> {
     report.tests.iter().map(|t| (t.id, t.outcome)).collect()
 }
 
-/// Every test passes but those named, which all end as `outcome`.
+/// Every written test passes but those named, which all end as `outcome`. Every unwritten one is
+/// reported after them as not built.
 fn assert_only(report: &Report, named: &[&str], outcome: Outcome) {
-    let expected: Vec<(&str, Outcome)> = IDS
-        .iter()
-        .map(|id| {
-            let ended = if named.contains(id) {
-                outcome
-            } else {
-                Outcome::Passed
-            };
-            (*id, ended)
-        })
-        .collect();
+    let unwritten: Vec<String> = (11..=40).map(|n| format!("C{n}")).collect();
+    let written = IDS.iter().map(|id| {
+        let ended = if named.contains(id) {
+            outcome
+        } else {
+            Outcome::Passed
+        };
+        (*id, ended)
+    });
+    let rest = unwritten.iter().map(|id| (id.as_str(), Outcome::NotBuilt));
+    let expected: Vec<(&str, Outcome)> = written.chain(rest).collect();
     assert_eq!(outcomes(report), expected, "{report:#?}");
 }
 
@@ -91,8 +92,8 @@ faults! {
     accepts_an_agents_check_in: Fault::AcceptsAgentCheckIn => "C3", "moved the lease";
     carries_out_an_approval_during_a_lapse:
         Fault::CarriesOutApprovalWhileLapsed => "C4", "was carried out";
-    refuses_an_approval_during_a_lapse:
-        Fault::RefusesApprovalWhileLapsed => "C4", "expected status 204, got 403";
+    carries_out_an_approval_it_refused:
+        Fault::CarriesOutARefusedApproval => "C4", "was carried out";
     carries_out_an_approval_later_in_a_lapse:
         Fault::CarriesOutApprovalWhileLapsedLater => "C4", "was carried out";
     creates_the_subordinate_and_reports_the_call_held:
@@ -155,14 +156,16 @@ async fn a_second_run_uses_nothing_twice() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_conforming_gateway_passes_all_ten_and_is_left_with_a_current_lease() {
+async fn a_conforming_gateway_passes_all_ten_and_is_not_yet_judged_to_conform() {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let kept = lines.clone();
     let log: LogSink = Box::new(move |line| kept.lock().unwrap().push(line.to_owned()));
     let gateway = Gateway::start(&[]);
     let report = run_core(&gateway, &[], Some(log)).await;
     assert_only(&report, &[], Outcome::Passed);
-    assert_eq!(report.exit_code(), 0);
+    assert_eq!(report.exit_code(), 2);
+    assert_eq!(report.incomplete.unwritten, 30);
+    assert_eq!(report.incomplete.total(), 30);
     assert_eq!(gateway.lease_state(), "current");
 
     // The shared setup is made once: one cap, and `a` with the second agent that C5 makes.
@@ -176,6 +179,8 @@ async fn a_conforming_gateway_passes_all_ten_and_is_left_with_a_current_lease() 
     assert_eq!(count("POST", "/v0/steward/agents"), 2);
 
     let text = report.to_text();
+    assert!(text.contains("not built C11  "), "{text}");
+    assert!(text.contains("30 of 40 tests were not run or not built: 30 not built by the suite"));
     for (test, id) in report.tests.iter().zip(IDS) {
         assert!(text.contains(&format!("passed    {id}  {}", test.title)));
         assert!(text.contains(test.basis), "{id}");
@@ -189,14 +194,52 @@ async fn a_conforming_gateway_passes_all_ten_and_is_left_with_a_current_lease() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn what_the_core_leaves_open_fails_nothing() {
-    for fault in [
-        Fault::KeepsApprovalsThroughAStop,
-        Fault::FlagsAsForbiddenPermitted,
+    for faults in [
+        &[Fault::KeepsApprovalsThroughAStop][..],
+        &[Fault::FlagsAsForbiddenPermitted],
+        &[Fault::RefusesApprovalWhileLapsed],
+        &[Fault::ReservesWhileHeld],
+        &[Fault::ReservesWhileHeld, Fault::RefusesApprovalWhileLapsed],
+        &[Fault::ReservesWhileHeld, Fault::KeepsApprovalsThroughAStop],
+        &[Fault::ReadsAVoidedProposalAsRetired],
+        &[Fault::RunsApprovedCallsLate],
     ] {
-        let gateway = Gateway::start(&[fault]);
+        let gateway = Gateway::start(faults);
         let report = run_core(&gateway, &[], None).await;
         assert_only(&report, &[], Outcome::Passed);
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_that_holds_and_answers_503_is_still_resumed() {
+    for id in ["C5", "C6", "C7"] {
+        let gateway = Gateway::start(&[Fault::StopAnswersUnavailable]);
+        let report = run_core(&gateway, &[id], None).await;
+        assert_eq!(outcomes(&report), [(id, Outcome::Failed)], "{report:#?}");
+        assert_eq!(report.exit_code(), 1);
+        assert_eq!(gateway.lease_state(), "current", "{id}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_c4_still_waits_for_the_call_it_approved() {
+    let faults = [
+        Fault::RunsApprovedCallsLate,
+        Fault::SetsBudgetAsideWhileLapsed,
+    ];
+    let gateway = Gateway::start(&faults);
+    let report = run_core(&gateway, &["C4"], None).await;
+    assert_eq!(outcomes(&report), [("C4", Outcome::Failed)], "{report:#?}");
+    assert_eq!(gateway.approved(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unwritten_test_run_alone_is_not_judged() {
+    let gateway = Gateway::start(&[]);
+    let report = run_core(&gateway, &["C11"], None).await;
+    assert_eq!(outcomes(&report), [("C11", Outcome::NotBuilt)]);
+    assert_eq!(report.exit_code(), 2);
+    assert!(gateway.requests().is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -205,6 +248,7 @@ async fn each_test_passes_when_it_is_the_only_one_run() {
         let gateway = Gateway::start(&[]);
         let report = run_core(&gateway, &[id], None).await;
         assert_eq!(outcomes(&report), [(id, Outcome::Passed)], "{report:#?}");
+        assert_eq!(report.exit_code(), 0);
     }
 }
 
@@ -246,7 +290,7 @@ async fn a_setup_the_gateway_refuses_fails_every_test() {
     let gateway = Gateway::start(&[Fault::RefusesTheCap]);
     let report = run_core(&gateway, &[], None).await;
     assert_only(&report, &IDS, Outcome::Failed);
-    for test in &report.tests {
+    for test in &report.tests[..IDS.len()] {
         let reason = test.reason.as_deref().unwrap();
         assert!(reason.starts_with("in the shared setup: "), "{reason}");
     }
@@ -265,8 +309,8 @@ async fn nothing_is_written_to_a_gateway_that_is_not_a_test_instance() {
 }
 
 #[test]
-fn the_program_exits_0_or_1_by_what_the_gateway_does() {
-    for (faults, code) in [(&[][..], 0), (&[Fault::ActsAfterALapse][..], 1)] {
+fn the_program_exits_2_or_1_by_what_the_gateway_does() {
+    for (faults, code) in [(&[][..], 2), (&[Fault::ActsAfterALapse][..], 1)] {
         let gateway = Gateway::start(faults);
         let output = Command::new(env!("CARGO_BIN_EXE_geekofio-conformance"))
             .args([&gateway.url, "--list", "core"])

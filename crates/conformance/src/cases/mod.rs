@@ -6,6 +6,7 @@ mod held;
 mod lease;
 mod setup;
 mod stop;
+mod unwritten;
 
 use crate::credentials::Role;
 use crate::model::{Effect, List, Phase, Status, Test, TestFn};
@@ -38,6 +39,12 @@ fn case(id: &'static str, basis: &'static str, title: &'static str, body: TestFn
 }
 
 pub(crate) fn tests() -> Vec<Test> {
+    let mut tests = written();
+    tests.extend(unwritten::tests());
+    tests
+}
+
+fn written() -> Vec<Test> {
     vec![
         Test {
             // It needs a lease nobody has renewed.

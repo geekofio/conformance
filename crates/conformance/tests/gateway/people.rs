@@ -135,6 +135,7 @@ impl World {
             return Err(refused(422, "out_of_range"));
         }
         let period = Duration::from_secs(period_seconds);
+        self.lease.since = Some(Instant::now());
         self.lease.until = Some(Instant::now() + period);
         self.lease.expires_at = Some(self.now(period));
         Ok(self.lease_reply())
@@ -157,18 +158,45 @@ impl World {
         let keeps = self.has(Fault::KeepsApprovalsThroughAStop)
             || self.has(Fault::CarriesOutApprovalWhileStopped);
         if !keeps {
-            for request in self.filed.values_mut() {
-                if request.state == Decision::Ended {
-                    continue;
-                }
-                request.state = Decision::Ended;
-                if let Some((_, state)) = self.calls.get_mut(&request.call_id) {
-                    *state = json!({"outcome": "refused", "callId": request.call_id,
-                                    "reason": "unclaimed", "approval": "voided"});
-                }
-            }
+            self.void_requests();
+        }
+        if self.has(Fault::StopAnswersUnavailable) {
+            return refused(503, "unavailable");
         }
         self.lease_reply()
+    }
+
+    fn void_requests(&mut self) {
+        let open: Vec<String> = self
+            .filed
+            .iter()
+            .filter(|(_, request)| request.state != Decision::Ended)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in open {
+            self.release(&id);
+            let reads_retired = self.has(Fault::ReadsAVoidedProposalAsRetired);
+            let Some(request) = self.filed.get_mut(&id) else {
+                continue;
+            };
+            request.state = Decision::Ended;
+            if let Some((_, state)) = self.calls.get_mut(&request.call_id) {
+                *state = json!({"outcome": "refused", "callId": request.call_id,
+                                "reason": "unclaimed", "approval": "voided"});
+            }
+            if reads_retired {
+                let agent = Agent {
+                    kind: request.kind.clone(),
+                    parent: Some(request.parent.clone()),
+                    budget: 0,
+                    remaining: 0,
+                    expires_at: request.expires_at.clone(),
+                    token: None,
+                    status: "retired",
+                };
+                self.agents.insert(request.subordinate.clone(), agent);
+            }
+        }
     }
 
     fn resume(&mut self, arrived: &Arrived) -> Result<Reply, Reply> {
@@ -200,6 +228,12 @@ impl World {
         }
         let current = self.lease_current();
         if !current && self.has(Fault::RefusesApprovalWhileLapsed) {
+            return Err(refused(403, "lease_lapsed"));
+        }
+        if !current && self.has(Fault::CarriesOutARefusedApproval) {
+            if let Some(request) = self.filed.get_mut(id) {
+                request.state = Decision::Approved;
+            }
             return Err(refused(403, "lease_lapsed"));
         }
         let stopped = self.stopped();
@@ -281,6 +315,7 @@ impl World {
             remaining: 0,
             expires_at,
             token: None,
+            status: "active",
         };
         let shown = agent.shown(&id);
         self.first_agent.get_or_insert_with(|| id.clone());

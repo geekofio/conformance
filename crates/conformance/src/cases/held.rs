@@ -57,7 +57,8 @@ pub(crate) async fn wait_until_ended(
     Ok(())
 }
 
-/// `before` is `a`'s budget before the approval. A subordinate's budget would come out of it.
+/// `before` is `a`'s budget once the call is held. A subordinate's budget would come out of it,
+/// and a gateway may give back what it set aside to hold the call.
 pub(crate) async fn expect_not_carried_out(
     context: &Context<'_>,
     fixture: &Fixture,
@@ -73,14 +74,14 @@ pub(crate) async fn expect_not_carried_out(
     if carried.is_some() {
         return Err(context.failed("the approved call was carried out"));
     }
-    match api::agent_status(context, &held.subordinate)
-        .await?
-        .as_deref()
-    {
-        None | Some("proposed") => {}
-        Some(_) => return Err(context.failed("the approved call's subordinate was created")),
+    let status = api::agent_status(context, &held.subordinate).await?;
+    if status.as_deref() == Some("active") {
+        return Err(context.failed("the approved call's subordinate was created"));
     }
-    if api::read_budget(context, &fixture.a.id).await? != *before {
+    let after = api::read_budget(context, &fixture.a.id).await?;
+    if after.budget_micros != before.budget_micros
+        || after.remaining_micros < before.remaining_micros
+    {
         return Err(context.failed("the approved call moved the budget of the agent that asked"));
     }
     Ok(())

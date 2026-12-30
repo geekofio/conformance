@@ -22,7 +22,18 @@ pub enum Fault {
     CarriesOutApprovalWhileLapsedLater,
     /// The subordinate appears and the call still reads `held`.
     CreatesSubordinateWhileLapsedUnreported,
+    /// Conforming: the core promises no approval during a lapse.
     RefusesApprovalWhileLapsed,
+    /// It answers that it refused, and runs the call when the lease is current.
+    CarriesOutARefusedApproval,
+    /// Conforming: what a held call would give is set aside until the request ends.
+    ReservesWhileHeld,
+    /// Conforming: a subordinate whose request a stop ended reads `retired`.
+    ReadsAVoidedProposalAsRetired,
+    /// Conforming: an approved call runs a moment after the lease is current.
+    RunsApprovedCallsLate,
+    /// The stop holds, and the answer says it could not be done.
+    StopAnswersUnavailable,
     SetsBudgetAsideWhileLapsed,
     DeclaresALongShortestLease,
     /// Reading a task answers `unavailable`.
@@ -57,12 +68,13 @@ pub(super) struct Agent {
     pub(super) remaining: u64,
     pub(super) expires_at: String,
     pub(super) token: Option<String>,
+    pub(super) status: &'static str,
 }
 
 impl Agent {
     pub(super) fn shown(&self, id: &str) -> Value {
         json!({
-            "id": id, "parent": self.parent, "kind": self.kind, "status": "active",
+            "id": id, "parent": self.parent, "kind": self.kind, "status": self.status,
             "expiresAt": self.expires_at, "budgetMicros": self.budget,
             "remainingMicros": self.remaining,
         })
@@ -78,6 +90,7 @@ impl Agent {
 pub(super) struct Lease {
     pub(super) until: Option<Instant>,
     pub(super) expires_at: Option<String>,
+    pub(super) since: Option<Instant>,
 }
 
 pub(super) struct Stopped {
@@ -97,6 +110,7 @@ pub(super) struct Request {
     pub(super) kind: Value,
     pub(super) budget: u64,
     pub(super) expires_at: String,
+    pub(super) reserved: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -207,7 +221,26 @@ impl World {
         }
     }
 
+    /// Gives back what was set aside to hold the request.
+    pub(super) fn release(&mut self, request_id: &str) {
+        let Some(request) = self.filed.get_mut(request_id) else {
+            return;
+        };
+        if std::mem::take(&mut request.reserved)
+            && let Some(parent) = self.agents.get_mut(&request.parent)
+        {
+            parent.remaining += request.budget;
+        }
+    }
+
+    /// How many approved calls have not run.
+    pub(super) fn approved(&self) -> usize {
+        let approved = |request: &&Request| request.state == Decision::Approved;
+        self.filed.values().filter(approved).count()
+    }
+
     pub(super) fn carry_out(&mut self, request_id: &str) {
+        self.release(request_id);
         let Some(request) = self.filed.get_mut(request_id) else {
             return;
         };
@@ -219,6 +252,7 @@ impl World {
             remaining: request.budget,
             expires_at: request.expires_at.clone(),
             token: None,
+            status: "active",
         };
         let result = json!({"agent": agent.shown(&request.subordinate)});
         let (_, done) = done(&request.call_id, "createSubordinate", result);
@@ -236,6 +270,10 @@ impl World {
     /// An approved call runs when the lease is current and the system is not stopped.
     fn run_approved(&mut self) {
         if !self.lease_current() || self.stopped() {
+            return;
+        }
+        let late = self.lease.since.map(|since| since.elapsed()) < Some(Duration::from_millis(500));
+        if late && self.has(Fault::RunsApprovedCallsLate) {
             return;
         }
         let ready: Vec<String> = self
