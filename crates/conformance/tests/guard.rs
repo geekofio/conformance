@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use common::{StandIn, TEST_INSTANCE, closed_url, reads};
 use geekofio_conformance::{
-    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Registry, Report, Status,
-    Test, TestFn, TestFuture, run,
+    BaseUrl, Config, Context, Credentials, Effect, List, Method, Outcome, Phase, Registry, Report,
+    Status, Test, TestFn, TestFuture, run,
 };
 
 fn writes<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
@@ -208,5 +208,29 @@ async fn a_read_only_test_cannot_write() {
         result.reason.as_deref(),
         Some("a test marked read-only tried to write; this is a bug in the suite")
     );
+    assert!(server.seen().is_empty());
+}
+
+/// Fails if any of the requests is let through.
+fn tries_every_other_method<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        // Methods are case sensitive, so `get` is not GET.
+        let lower = Method::from_bytes(b"get").unwrap();
+        for method in [Method::PUT, Method::PATCH, Method::DELETE, lower] {
+            let call = context.agents().request(method.clone(), "/selftest/write");
+            if call.send().await.is_ok() {
+                return Err(context.failed(format!("{method} was sent")));
+            }
+        }
+        Ok(())
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_read_only_test_sends_no_other_method_either() {
+    let server = StandIn::start();
+    let tests = vec![case("R1", Effect::ReadOnly, tries_every_other_method)];
+    let report = report(tests, &server.url, &server.url).await;
+    assert_eq!(report.tests[0].outcome, Outcome::Errored, "{report:?}");
     assert!(server.seen().is_empty());
 }

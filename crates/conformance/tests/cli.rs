@@ -55,8 +55,10 @@ fn one_failure_exits_1_and_says_which_request() {
     assert!(out.contains("not built selftest-not-built"), "{out}");
     assert!(out.contains("passed    selftest-settle"), "{out}");
     assert!(out.contains("FAILED    selftest-fail-not-built"), "{out}");
+    assert!(out.contains("FAILED    selftest-dropped-failure"), "{out}");
+    assert!(out.contains("ERRORED   selftest-dropped-error"), "{out}");
     assert!(
-        out.contains("incomplete: 1 of 8 tests were not run or not built: 1 not built"),
+        out.contains("incomplete: 1 of 10 tests were not run or not built: 1 not built"),
         "{out}"
     );
     assert!(
@@ -87,7 +89,7 @@ fn unreachable_exits_2_as_errored() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["summary"]["selftest"],
-        json!({"passed": 0, "failed": 0, "errored": 4, "notBuilt": 0, "notRun": 4})
+        json!({"passed": 0, "failed": 0, "errored": 6, "notBuilt": 0, "notRun": 4})
     );
     assert_eq!(report["nothingChecked"], json!(["selftest"]));
     assert_eq!(
@@ -231,8 +233,8 @@ fn requests_name_only_the_program_and_version() {
     run(&[&server.url, "--selftest"]);
     let agent = concat!("geekofio-conformance/", env!("CARGO_PKG_VERSION"));
     let seen = server.seen();
-    // 4 test reads, 1 guard read, 3 POSTs, then the settle POST and its 3 reads.
-    assert_eq!(seen.len(), 12);
+    // 6 test reads, 1 guard read, 3 POSTs, then the settle POST and its 3 reads.
+    assert_eq!(seen.len(), 14);
     assert!(seen.iter().all(|s| s.user_agent.as_deref() == Some(agent)));
     assert!(seen.iter().all(|s| s.authorization.is_none()));
 }

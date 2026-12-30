@@ -95,8 +95,9 @@ impl<'c, 'a> Call<'c, 'a> {
         self
     }
 
-    /// Sends the request. An answer of `no_executor` is an error that leaves the test unjudged,
-    /// except to `stop`, which may never give it.
+    /// Sends the request. A 501 `no_executor`, or a 200 one to a call read back, is an error
+    /// that leaves the test unjudged. From `stop`, or with 200 to anything else, it fails the
+    /// test.
     pub async fn send(self) -> Result<Response<'c>, Stop> {
         let path = self.path.split(['?', '#']).next().unwrap_or_default();
         let line = RequestLine {
@@ -105,7 +106,12 @@ impl<'c, 'a> Call<'c, 'a> {
         };
         let record = &self.context.record;
         let errored = |reason: &str| record.note(Stop::errored(reason).at(&line));
-        let may_be_unbuilt = !(self.method == Method::POST && path == "/v0/steward/stop");
+        let failed = |reason: &str| record.note(Stop::failed(reason).at(&line));
+        let stops = self.method == Method::POST && path == "/v0/steward/stop";
+        let reads_a_call = self.method == Method::GET
+            && path
+                .strip_prefix("/v0/calls/")
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'));
 
         // The test-instance guard rests on this.
         if self.context.effect == Effect::ReadOnly
@@ -152,9 +158,19 @@ impl<'c, 'a> Call<'c, 'a> {
                     .log(&format!("{} {} -> {status}", line.method, line.path));
                 self.context
                     .log_body(&body, &self.secret_fields, self.no_secrets);
-                if may_be_unbuilt && is_not_built(status, &body) {
-                    let _ = record.not_built.set(line.clone());
-                    return Err(Stop::not_built().at(&line));
+                if says_not_built(&body) {
+                    if stops {
+                        return Err(failed("`stop` answered `no_executor`, which it never may"));
+                    }
+                    if status == 501 || (status == 200 && reads_a_call) {
+                        let _ = record.not_built.set(line.clone());
+                        return Err(Stop::not_built().at(&line));
+                    }
+                    if status == 200 {
+                        return Err(failed(
+                            "a 200 answer said `no_executor`, which only a call read back may",
+                        ));
+                    }
                 }
                 Ok(Response {
                     status,
@@ -181,16 +197,14 @@ pub(crate) fn object<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
     serde_json::from_slice(body).ok()
 }
 
-/// A refusal with `no_executor`: 501 to the call itself, 200 when a call is read back.
-fn is_not_built(status: u16, body: &[u8]) -> bool {
+/// Whether the answer is a refusal with `no_executor`.
+fn says_not_built(body: &[u8]) -> bool {
     #[derive(Deserialize)]
     struct Refused {
         outcome: String,
         reason: String,
     }
-    matches!(status, 200 | 501)
-        && object::<Refused>(body)
-            .is_some_and(|r| r.outcome == "refused" && r.reason == "no_executor")
+    object::<Refused>(body).is_some_and(|r| r.outcome == "refused" && r.reason == "no_executor")
 }
 
 pub struct Response<'c> {
@@ -205,8 +219,8 @@ impl Response<'_> {
         self.record.note(Stop::failed(reason).at(&self.request))
     }
 
-    /// Fails the test unless the status is `status`. The failure counts even if the test goes on
-    /// to meet `no_executor`, so a test that only wants to branch reads `status`.
+    /// Fails the test unless the status is `status`. The failure counts whatever the test does
+    /// next, so a test that only wants to branch reads `status`.
     pub fn expect_status(&self, status: u16) -> Result<(), Stop> {
         if self.status == status {
             Ok(())

@@ -199,7 +199,8 @@ async fn answer(
         }
         "/selftest/refused" => (403, format!(r#"{{"ok":false,"echo":"{echo}"}}"#)),
         "/selftest/not-built" | "/v0/steward/stop" => (501, NOT_BUILT.to_owned()),
-        "/read-back/not-built" => (200, NOT_BUILT.to_owned()),
+        "/v0/calls/not-built" | "/v0/calls" | "/answered/not-built" => (200, NOT_BUILT.to_owned()),
+        "/selftest/garbled" => (200, "not json".to_owned()),
         "/forbidden/no-executor" => (403, NOT_BUILT.to_owned()),
         "/other/501" => (
             501,

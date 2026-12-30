@@ -26,12 +26,16 @@ fn case(id: &'static str, status: Status) -> Test {
 }
 
 async fn run_on(tests: Vec<Test>, server: &StandIn) -> Report {
+    run_within(Duration::from_secs(30), tests, server).await
+}
+
+async fn run_within(timeout: Duration, tests: Vec<Test>, server: &StandIn) -> Report {
     let config = Config {
         agents: BaseUrl::parse(&server.url).unwrap(),
         people: BaseUrl::parse(&server.url).unwrap(),
         lists: vec![List::Core],
         filter: Vec::new(),
-        timeout: Duration::from_secs(30),
+        timeout,
         credentials: Credentials::default(),
         log: None,
     };
@@ -118,19 +122,60 @@ async fn a_failure_or_an_error_is_not_hidden_by_not_built() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn stop_may_not_answer_no_executor() {
-    fn stops<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    fn ignores_the_answer<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         Box::pin(async move {
-            let call = context.people().post("/v0/steward/stop");
-            call.send().await?.expect_status(200)
+            let _ = context.people().post("/v0/steward/stop").send().await;
+            Ok(())
         })
     }
     let server = StandIn::start();
-    let report = run_on(vec![case("T1", Status::Implemented(stops))], &server).await;
+    let test = case("T1", Status::Implemented(ignores_the_answer));
+    let report = run_on(vec![test], &server).await;
     assert_eq!(report.tests[0].outcome, Outcome::Failed, "{report:?}");
     assert_eq!(
         report.tests[0].reason.as_deref(),
-        Some("expected status 200, got 501")
+        Some("`stop` answered `no_executor`, which it never may")
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_200_no_executor_is_wrong_except_to_a_call_read_back() {
+    fn reads_elsewhere<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+        Box::pin(async move {
+            let _ = context.agents().get("/answered/not-built").send().await;
+            Ok(())
+        })
+    }
+    fn calls<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+        Box::pin(async move {
+            let _ = context.agents().post("/v0/calls").send().await;
+            Ok(())
+        })
+    }
+    let server = StandIn::start();
+    for body in [reads_elsewhere as TestFn, calls] {
+        let report = run_on(vec![case("T1", Status::Implemented(body))], &server).await;
+        assert_eq!(report.tests[0].outcome, Outcome::Failed, "{report:?}");
+        assert_eq!(
+            report.tests[0].reason.as_deref(),
+            Some("a 200 answer said `no_executor`, which only a call read back may")
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_clean_up_call_that_times_out_and_is_dropped_still_errors_the_test() {
+    fn drops_a_timeout<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+        Box::pin(async move {
+            let _ = context.agents().get("/slow").send().await;
+            Ok(())
+        })
+    }
+    let server = StandIn::start();
+    let test = case("T1", Status::Implemented(drops_a_timeout));
+    let report = run_within(Duration::from_millis(300), vec![test], &server).await;
+    assert_eq!(report.tests[0].outcome, Outcome::Errored, "{report:?}");
+    assert_eq!(report.exit_code(), 2);
 }
 
 #[tokio::test(flavor = "current_thread")]

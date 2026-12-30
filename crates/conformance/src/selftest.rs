@@ -69,6 +69,18 @@ pub(crate) fn tests() -> Vec<Test> {
             Writes,
             settle,
         ),
+        test(
+            "selftest-dropped-failure",
+            "A failure the test drops still fails it",
+            ReadOnly,
+            drops_a_failure,
+        ),
+        test(
+            "selftest-dropped-error",
+            "An error the test drops still errors it",
+            ReadOnly,
+            drops_an_error,
+        ),
     ]
 }
 
@@ -143,6 +155,23 @@ fn settle<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
             })
             .await?;
         done.ok_or_else(|| response.fail("the call had not ended when the wait was over"))
+    })
+}
+
+fn drops_a_failure<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        let call = context.agents().get("/selftest/refused");
+        let _ = call.no_secrets().send().await?.expect_status(200);
+        Ok(())
+    })
+}
+
+fn drops_an_error<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        let call = context.agents().get("/selftest/garbled");
+        let response = call.no_secrets().send().await?;
+        let _ = response.json::<serde_json::Value>();
+        Ok(())
     })
 }
 

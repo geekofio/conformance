@@ -104,25 +104,14 @@ impl Verdict {
     }
 }
 
-/// The verdict on a test that has run. `no_executor` leaves it unjudged, unless it also met a
-/// failure or an error that does not come from that answer.
+/// The verdict on a test that has run. A failure or an error it met decides, whatever it
+/// returned: failed first, then errored, then not built.
 fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
     let result = result.unwrap_or_else(|| {
         Err(Stop::errored(
             "the test panicked; this is a bug in the runner",
         ))
     });
-    let Some(request) = record.not_built.get() else {
-        return match result {
-            Err(stop) => Verdict::stopped(stop),
-            Ok(()) => Verdict {
-                outcome: Outcome::Passed,
-                reason: None,
-                request: None,
-                gap: None,
-            },
-        };
-    };
     let returned = result.err().filter(|stop| stop.kind != StopKind::NotBuilt);
     let met = [
         returned,
@@ -133,7 +122,18 @@ fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
         .into_iter()
         .flatten()
         .min_by_key(|stop| stop.kind != StopKind::Failed);
-    Verdict::stopped(worst.unwrap_or_else(|| Stop::not_built().at(request)))
+    if let Some(stop) = worst {
+        return Verdict::stopped(stop);
+    }
+    match record.not_built.get() {
+        Some(request) => Verdict::stopped(Stop::not_built().at(request)),
+        None => Verdict {
+            outcome: Outcome::Passed,
+            reason: None,
+            request: None,
+            gap: None,
+        },
+    }
 }
 
 /// What the tests of one run share.

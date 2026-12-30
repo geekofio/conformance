@@ -10,6 +10,7 @@ use geekofio_conformance::{
     Stop, Test, TestFn, TestFuture,
 };
 use serde_json::Value;
+use tokio::time::Instant;
 
 const TOKEN: &str = "tok-limits-0123456789";
 
@@ -55,7 +56,7 @@ fn not_built<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 
 fn read_back<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
-        let call = context.agents().get("/read-back/not-built");
+        let call = context.agents().get("/v0/calls/not-built");
         call.send().await?.expect_status(200)
     })
 }
@@ -265,6 +266,33 @@ fn gives_up<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
             Ok(())
         }
     })
+}
+
+/// Declares an hour and never settles. It sends nothing, so the clock can be paused.
+fn waits_an_hour<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        let started = Instant::now();
+        let second = Duration::from_secs(1);
+        let got = context.wait(3600, second, async || Ok(None::<()>)).await?;
+        let took = started.elapsed();
+        if got.is_none() && took == Duration::from_secs(60) {
+            Ok(())
+        } else {
+            Err(context.failed(format!("waited {took:?}")))
+        }
+    })
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_wait_is_capped_at_60_seconds_whatever_is_declared() {
+    // Read-only, so that the runner itself sends nothing either.
+    let test = Test {
+        effect: Effect::ReadOnly,
+        ..case("T1", List::Core, waits_an_hour)
+    };
+    let url = "http://127.0.0.1:1";
+    let report = report(vec![test], &config(url, &[])).await;
+    assert_eq!(report.tests[0].outcome, Outcome::Passed, "{report:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]

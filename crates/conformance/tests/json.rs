@@ -77,10 +77,23 @@ fn json_has_its_documented_shape_and_repeats_byte_for_byte() {
                     "id": "selftest-settle", "list": "selftest",
                     "title": "A call that ends later is waited for", "basis": basis,
                     "outcome": "passed", "reason": null, "request": null
+                },
+                {
+                    "id": "selftest-dropped-failure", "list": "selftest",
+                    "title": "A failure the test drops still fails it", "basis": basis,
+                    "outcome": "failed", "reason": "expected status 200, got 403",
+                    "request": {"method": "GET", "path": "/selftest/refused"}
+                },
+                {
+                    "id": "selftest-dropped-error", "list": "selftest",
+                    "title": "An error the test drops still errors it", "basis": basis,
+                    "outcome": "errored",
+                    "reason": "the 200 response is not the JSON the test expects",
+                    "request": {"method": "GET", "path": "/selftest/garbled"}
                 }
             ],
             "summary": {"selftest": {
-                "passed": 4, "failed": 2, "errored": 1, "notBuilt": 1, "notRun": 0
+                "passed": 4, "failed": 3, "errored": 2, "notBuilt": 1, "notRun": 0
             }},
             "nothingChecked": [],
             "notDrivable": 0,
