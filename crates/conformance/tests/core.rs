@@ -45,8 +45,8 @@ fn outcomes(report: &Report) -> Vec<(&str, Outcome)> {
     report.tests.iter().map(|t| (t.id, t.outcome)).collect()
 }
 
-/// Every written test passes but those named, which all end as `outcome`. Every unwritten one is
-/// reported after them as not built.
+/// Every written test passes but those named, which all end as `outcome`. Those after them are
+/// reported as not built, or as not run if conformance.md marks them `[stub]`.
 fn assert_only(report: &Report, named: &[&str], outcome: Outcome) {
     let unwritten: Vec<String> = (11..=40).map(|n| format!("C{n}")).collect();
     let written = IDS.iter().map(|id| {
@@ -57,7 +57,15 @@ fn assert_only(report: &Report, named: &[&str], outcome: Outcome) {
         };
         (*id, ended)
     });
-    let rest = unwritten.iter().map(|id| (id.as_str(), Outcome::NotBuilt));
+    let rest = unwritten.iter().map(|id| {
+        let stub = ["C25", "C36", "C37", "C39", "C40"].contains(&id.as_str());
+        let ended = if stub {
+            Outcome::NotRun
+        } else {
+            Outcome::NotBuilt
+        };
+        (id.as_str(), ended)
+    });
     let expected: Vec<(&str, Outcome)> = written.chain(rest).collect();
     assert_eq!(outcomes(report), expected, "{report:#?}");
 }
@@ -164,8 +172,9 @@ async fn a_conforming_gateway_passes_all_ten_and_is_not_yet_judged_to_conform() 
     let report = run_core(&gateway, &[], Some(log)).await;
     assert_only(&report, &[], Outcome::Passed);
     assert_eq!(report.exit_code(), 2);
-    assert_eq!(report.incomplete.unwritten, 30);
-    assert_eq!(report.incomplete.total(), 30);
+    assert_eq!(report.incomplete.unwritten, 25);
+    assert_eq!(report.incomplete.total(), 25);
+    assert_eq!(report.not_drivable, 5);
     assert_eq!(gateway.lease_state(), "current");
 
     // The shared setup is made once: one cap, and `a` with the second agent that C5 makes.
@@ -180,7 +189,8 @@ async fn a_conforming_gateway_passes_all_ten_and_is_not_yet_judged_to_conform() 
 
     let text = report.to_text();
     assert!(text.contains("not built C11  "), "{text}");
-    assert!(text.contains("30 of 40 tests were not run or not built: 30 not built by the suite"));
+    assert!(text.contains("25 of 40 tests were not run or not built: 25 not built by the suite"));
+    assert!(text.contains("not checked: 5 of 40 tests cannot be driven yet"));
     for (test, id) in report.tests.iter().zip(IDS) {
         assert!(text.contains(&format!("passed    {id}  {}", test.title)));
         assert!(text.contains(test.basis), "{id}");

@@ -311,6 +311,18 @@ fn the_shipped_cases_are_the_core_list_with_ten_written() {
         .filter(|t| matches!(t.status, Status::Implemented(_)) && t.list == List::Core)
         .count();
     assert_eq!(written, 10);
+    let count = |wanted: fn(&Status) -> bool| {
+        let tests = registry.tests().iter();
+        tests.filter(|t| wanted(&t.status)).count()
+    };
+    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 25);
+    let stubs: Vec<_> = registry
+        .tests()
+        .iter()
+        .filter(|t| matches!(t.status, Status::NotDrivable(_)))
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(stubs, ["C25", "C36", "C37", "C39", "C40"]);
     let expected: Vec<String> = (1..=40).map(|n| format!("C{n}")).collect();
     let expected: Vec<_> = expected
         .iter()

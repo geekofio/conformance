@@ -1,5 +1,5 @@
-//! The core tests of conformance.md that the suite has yet to write. They are in every report of
-//! the core list, so that a run of it cannot pass for the whole list.
+//! The core tests of conformance.md with no code yet. They are in every report of the core list,
+//! so that a run of it cannot pass for the whole list.
 
 use crate::model::{Effect, List, Phase, Status, Test};
 
@@ -26,6 +26,11 @@ const LOGS_FIRST: &str = "For these the gateway logs its permission before it ac
     after.";
 const UNKNOWN: &str = "It never repeats an effect whose result it does not know, and it records \
     that the result is unknown.";
+
+/// Marked `[stub]` in conformance.md, and not counted until they can run.
+const STUB: [&str; 5] = ["C25", "C36", "C37", "C39", "C40"];
+const NO_STUB: &str = "needs a model provider that the suite runs, and nothing points a test \
+    instance at one yet";
 
 #[rustfmt::skip]
 const TESTS: [(&str, &str, &str); 30] = [
@@ -70,6 +75,10 @@ pub(super) fn tests() -> impl Iterator<Item = Test> {
         effect: Effect::ReadOnly,
         phase: Phase::Normal,
         needs: &[],
-        status: Status::Unwritten,
+        status: if STUB.contains(&id) {
+            Status::NotDrivable(NO_STUB)
+        } else {
+            Status::Unwritten
+        },
     })
 }
