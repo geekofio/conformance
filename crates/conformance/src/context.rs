@@ -1,9 +1,8 @@
-use std::io::Write;
-
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use hyper::{Method, Request};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::client::HttpClient;
 use crate::model::{RequestLine, Stop};
@@ -18,7 +17,7 @@ pub struct Context<'a> {
     pub(crate) client: &'a HttpClient,
     pub(crate) credentials: &'a Credentials,
     pub(crate) redactor: &'a Redactor,
-    pub(crate) verbose: bool,
+    pub(crate) log: Option<&'a dyn Fn(&str)>,
 }
 
 impl<'a> Context<'a> {
@@ -31,11 +30,11 @@ impl<'a> Context<'a> {
         })
     }
 
-    pub fn optional_credential(&self, name: &str) -> Option<&'a Secret> {
-        self.credentials.get(name)
-    }
-
-    /// Keeps a secret the gateway handed out, such as a new token, out of every output.
+    /// Registers a value to be redacted from every later output, and wraps it for `bearer`.
+    ///
+    /// This cannot unwrite a log line. A secret that arrives in an answer, such as a new token,
+    /// must be declared with `Call::secret_fields` before the request is sent. Without that
+    /// declaration the runner logs no body at all.
     pub fn secret(&self, value: &str) -> Secret {
         self.redactor.add(value);
         Secret::new(value)
@@ -51,13 +50,43 @@ impl<'a> Context<'a> {
         Ok(format!("conformance-{hex}"))
     }
 
-    /// Writes one line to stderr with --verbose.
+    /// Writes one redacted line to the log, if there is one.
     pub fn log(&self, message: &str) {
-        if self.verbose {
+        if let Some(log) = self.log {
             let line = self.redactor.clean(message, 2 * EXCERPT_CHARS);
-            // A closed stderr must not end the run.
-            let _ = writeln!(std::io::stderr(), "{}: {line}", self.id);
+            log(&format!("{}: {line}", self.id));
         }
+    }
+
+    /// Registers the declared fields, then logs an excerpt if every one of them was found.
+    fn log_body(&self, body: &[u8], secret_fields: Option<&[String]>) {
+        let Some(secret_fields) = secret_fields else {
+            return;
+        };
+        let json: Option<Value> = serde_json::from_slice(body).ok();
+        let mut all_found = true;
+        for pointer in secret_fields {
+            match json
+                .as_ref()
+                .and_then(|j| j.pointer(pointer))
+                .and_then(Value::as_str)
+            {
+                Some(value) => self.redactor.add(value),
+                None => all_found = false,
+            }
+        }
+        if !all_found {
+            self.log("body withheld: a declared secret field is not there");
+            return;
+        }
+        // Writing JSON out afresh removes optional escapes that would hide a secret.
+        let text = match json {
+            Some(json) => json.to_string(),
+            None => String::from_utf8_lossy(body).into_owned(),
+        };
+        // Redact the whole body before cutting: a cut could leave part of a secret.
+        let excerpt = self.redactor.clean(&text, EXCERPT_CHARS);
+        self.log(&format!("body: {excerpt}"));
     }
 
     pub fn get(&self, path: &str) -> Call<'_, 'a> {
@@ -76,6 +105,7 @@ impl<'a> Context<'a> {
             token: None,
             key: None,
             body: None,
+            secret_fields: None,
         }
     }
 }
@@ -88,6 +118,7 @@ pub struct Call<'c, 'a> {
     token: Option<Secret>,
     key: Option<String>,
     body: Option<Result<Vec<u8>, serde_json::Error>>,
+    secret_fields: Option<Vec<String>>,
 }
 
 impl Call<'_, '_> {
@@ -103,6 +134,15 @@ impl Call<'_, '_> {
 
     pub fn json(mut self, body: &impl Serialize) -> Self {
         self.body = Some(serde_json::to_vec(body));
+        self
+    }
+
+    /// Declares which fields of the answer are secret, as JSON pointers. `&[]` means none are.
+    ///
+    /// Their values are redacted from everything written from then on. The answer's body is
+    /// logged only for a call that makes this declaration and whose answer has every field named.
+    pub fn secret_fields(mut self, pointers: &[&str]) -> Self {
+        self.secret_fields = Some(pointers.iter().map(|&p| p.to_owned()).collect());
         self
     }
 
@@ -138,12 +178,7 @@ impl Call<'_, '_> {
             Ok((status, body)) => {
                 self.context
                     .log(&format!("{} {} -> {status}", line.method, line.path));
-                if self.context.verbose {
-                    // Redact the whole body first: a cut could leave part of a secret.
-                    let text = String::from_utf8_lossy(&body);
-                    let excerpt = self.context.redactor.clean(&text, EXCERPT_CHARS);
-                    self.context.log(&format!("body: {excerpt}"));
-                }
+                self.context.log_body(&body, self.secret_fields.as_deref());
                 Ok(Response {
                     status,
                     body,

@@ -1,11 +1,15 @@
 #![forbid(unsafe_code)]
 
+mod usage;
+
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, ValueEnum};
-use geekofio_conformance::{BaseUrl, Config, Credentials, List, Registry, Report, RunTime, run};
+use geekofio_conformance::{
+    BaseUrl, Config, Credentials, List, LogSink, Registry, Report, RunTime, run,
+};
 
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
@@ -13,13 +17,18 @@ use geekofio_conformance::{BaseUrl, Config, Credentials, List, Registry, Report,
 #[derive(Parser)]
 #[command(
     version,
-    after_help = "Exit status: 0 if every test that ran passed, 1 if any failed, \
-                  2 if the command was wrong, nothing was selected, or a test could not be \
-                  judged (no connection, a timeout, an unreadable answer). Tests that cannot \
-                  be driven yet are listed as not run and do not change the status."
+    after_help = "Exit status: 0 if a test passed in every selected list and none failed or \
+                  errored; 1 if any failed; 2 if the command was wrong, nothing was checked in a \
+                  selected list, or a test could not be judged (no connection, a timeout, an \
+                  unreadable answer). Tests that cannot be driven yet are listed as not run and \
+                  do not count as checked."
 )]
 struct Args {
     /// The gateway's base URL, http or https
+    ///
+    /// https trusts the system's root certificates, or only those in SSL_CERT_FILE or
+    /// SSL_CERT_DIR if either is set.
+    #[arg(verbatim_doc_comment)]
     base_url: String,
 
     /// Send the token held in the environment variable VARIABLE as credential NAME (repeatable)
@@ -30,8 +39,11 @@ struct Args {
     #[arg(long, value_enum, default_value_t = Selection::Core)]
     list: Selection,
 
-    /// Run the runner's own two tests, for its stand-in server, instead of a list
-    #[arg(long, conflicts_with = "list")]
+    /// Run the runner's self-tests instead of a list
+    ///
+    /// They expect the test server in this program's repository, prove nothing about a
+    /// gateway and take no credential.
+    #[arg(long, verbatim_doc_comment, conflicts_with_all = ["list", "credentials"])]
     selftest: bool,
 
     /// Run only the test with this ID (repeatable)
@@ -51,7 +63,7 @@ struct Args {
     #[arg(long)]
     run_time: bool,
 
-    /// Log each request, status and a short redacted body excerpt to stderr
+    /// Log each request and status to stderr, with a redacted body excerpt where a test allows it
     #[arg(long)]
     verbose: bool,
 }
@@ -70,7 +82,18 @@ enum Format {
 }
 
 fn main() -> ExitCode {
-    match execute(Args::parse()) {
+    // A panic message can quote a secret, and the default hook prints it.
+    std::panic::set_hook(Box::new(|_| {
+        let _ = writeln!(
+            std::io::stderr(),
+            "a panic was caught; this is a bug in the runner"
+        );
+    }));
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => return usage::report(&error),
+    };
+    match execute(args) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
             let _ = writeln!(std::io::stderr(), "error: {message}");
@@ -89,6 +112,12 @@ fn execute(args: Args) -> Result<u8, String> {
             Selection::Both => vec![List::Core, List::Reference],
         }
     };
+    let log = args.verbose.then(|| {
+        Box::new(|line: &str| {
+            // A closed stderr must not end the run.
+            let _ = writeln!(std::io::stderr(), "{line}");
+        }) as LogSink
+    });
     let config = Config {
         base: BaseUrl::parse(&args.base_url).map_err(|e| e.to_string())?,
         lists,
@@ -96,7 +125,7 @@ fn execute(args: Args) -> Result<u8, String> {
         timeout: Duration::from_secs(args.timeout),
         credentials: Credentials::from_specs(&args.credentials, |name| std::env::var(name).ok())
             .map_err(|e| e.to_string())?,
-        verbose: args.verbose,
+        log,
     };
     let registry = Registry::standard().map_err(|e| e.to_string())?;
     let runtime = tokio::runtime::Builder::new_current_thread()

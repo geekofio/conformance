@@ -66,14 +66,29 @@ fn one_failure_exits_1_and_says_which_request() {
 }
 
 #[test]
+fn a_panicking_test_is_reported_and_its_message_is_not_printed() {
+    let server = StandIn::start();
+    let output = run(&[&server.url, "--selftest", "--verbose"]);
+    assert_eq!(code(&output), 1, "{output:?}");
+    let out = text(&output.stdout);
+    assert!(out.contains("ERRORED  selftest-panic"), "{out}");
+    assert!(out.contains("the test panicked"), "{out}");
+    let all = out + &text(&output.stderr);
+    assert!(all.contains("a panic was caught"), "{all}");
+    assert!(!all.contains("must not be printed"), "{all}");
+    assert!(all.contains(r#"body: {"echo":"","ok":false}"#), "{all}");
+}
+
+#[test]
 fn unreachable_exits_2_as_errored() {
     let output = run(&[&closed_url(), "--selftest", "--format", "json"]);
     assert_eq!(code(&output), 2, "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["summary"]["selftest"],
-        json!({"passed": 0, "failed": 0, "errored": 2, "notRun": 0})
+        json!({"passed": 0, "failed": 0, "errored": 3, "notRun": 0})
     );
+    assert_eq!(report["nothingChecked"], json!(["selftest"]));
     assert_eq!(
         report["tests"][0]["reason"],
         "could not connect to the gateway: connection refused"
@@ -118,9 +133,16 @@ fn json_has_its_documented_shape_and_repeats_byte_for_byte() {
                     "title": "The stand-in refuses, and the test expects ok", "basis": basis,
                     "outcome": "failed", "reason": "expected status 200, got 403",
                     "request": {"method": "GET", "path": "/selftest/refused"}
+                },
+                {
+                    "id": "selftest-panic", "list": "selftest",
+                    "title": "A test that panics is reported and the run goes on", "basis": basis,
+                    "outcome": "errored",
+                    "reason": "the test panicked; this is a bug in the runner", "request": null
                 }
             ],
-            "summary": {"selftest": {"passed": 1, "failed": 1, "errored": 0, "notRun": 0}}
+            "summary": {"selftest": {"passed": 1, "failed": 1, "errored": 1, "notRun": 0}},
+            "nothingChecked": []
         })
     );
 }
@@ -135,38 +157,33 @@ fn run_time_is_added_only_when_asked_for() {
 }
 
 #[test]
-fn a_credential_is_sent_and_never_printed() {
+fn a_value_typed_in_the_wrong_place_is_never_repeated() {
     let server = StandIn::start();
-    let unreachable = closed_url();
-    let credential = "selftest=SELFTEST_TOKEN";
-    for url in [server.url.as_str(), unreachable.as_str()] {
-        for format in ["text", "json"] {
-            let output = run(&[
-                url,
-                "--selftest",
-                "--verbose",
-                "--credential",
-                credential,
-                "--format",
-                format,
-            ]);
-            let all = text(&output.stdout) + &text(&output.stderr);
-            assert_ne!(code(&output), 0);
-            assert!(!all.contains(TOKEN), "{all}");
-            assert!(!all.contains(&TOKEN[..12]), "{all}");
-            if url == server.url {
-                // The stand-in echoed it, so this proves the redaction ran.
-                assert!(all.contains(r#""echo":"Bearer [redacted]""#), "{all}");
-            }
-        }
+    let url = server.url.as_str();
+    let equals = format!("--token={TOKEN}");
+    let joined = format!("--selftest={TOKEN}");
+    let cases: &[&[&str]] = &[
+        &[url, "--credential", "steward", TOKEN],
+        &["--credential", "steward", TOKEN, url],
+        &[url, &equals],
+        &[url, &joined],
+        &[url, TOKEN],
+        &[TOKEN],
+        &[url, "--filter", TOKEN],
+        &[url, "--selftest", "--filter", TOKEN],
+        &[url, "--list", TOKEN],
+        &[url, "--format", TOKEN],
+        &[url, "--timeout", TOKEN],
+        &[url, "--verbose", "--credential", TOKEN],
+    ];
+    for args in cases {
+        let output = run(args);
+        let all = text(&output.stdout) + &text(&output.stderr);
+        assert_eq!(code(&output), 2, "{args:?} {all}");
+        assert!(all.starts_with("error: "), "{args:?} {all}");
+        assert!(!all.contains(&TOKEN[..12]), "{args:?} {all}");
     }
-    let sent = format!("Bearer {TOKEN}");
-    assert!(
-        server
-            .seen()
-            .iter()
-            .all(|s| s.authorization.as_deref() == Some(sent.as_str()))
-    );
+    assert!(server.seen().is_empty());
 }
 
 #[test]
@@ -187,14 +204,17 @@ fn usage_errors_exit_2_without_contacting_anything() {
     let cases: &[(&[&str], &str)] = &[
         (&[url], "nothing was checked"),
         (&[url, "--list", "both"], "nothing was checked"),
-        (
-            &[url, "--selftest", "--filter", "nope"],
-            "has the ID `nope`",
-        ),
+        (&[url, "--selftest", "--filter", "nope"], "--filter value"),
         (
             &[url, "--selftest", "--list", "core"],
             "cannot be used with",
         ),
+        (
+            &[url, "--selftest", "--credential", "a=SELFTEST_TOKEN"],
+            "cannot be used with",
+        ),
+        (&[url, "--list", "core", "--list", "core"], "is given twice"),
+        (&[], "base URL is missing"),
         (&[url, "--selftest", "--timeout", "0"], "--timeout"),
         (&["gateway.invalid", "--selftest"], "base URL"),
         (&[url, "--credential", TOKEN], "NAME=VARIABLE"),
@@ -202,9 +222,8 @@ fn usage_errors_exit_2_without_contacting_anything() {
         (
             &[
                 "http://gateway.invalid",
-                "--selftest",
                 "--credential",
-                "selftest=SELFTEST_TOKEN",
+                "steward=SELFTEST_TOKEN",
             ],
             "use https",
         ),
@@ -236,6 +255,9 @@ fn help_names_every_flag_and_the_exit_status() {
         "--run-time",
         "--verbose",
         "Exit status",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "take no credential",
     ] {
         assert!(help.contains(part), "{part} missing from {help}");
     }

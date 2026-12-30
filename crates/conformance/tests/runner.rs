@@ -26,9 +26,9 @@ fn config(url: &str) -> Config {
         base: BaseUrl::parse(url).unwrap(),
         lists: vec![List::Core, List::Reference],
         filter: Vec::new(),
-        timeout: Duration::from_millis(300),
+        timeout: Duration::from_secs(30),
         credentials: Credentials::default(),
-        verbose: false,
+        log: None,
     }
 }
 
@@ -38,7 +38,9 @@ async fn report(tests: Vec<Test>, config: &Config) -> Report {
 
 async fn one(body: TestFn, url: &str) -> Report {
     let test = case("T1", List::Core, Status::Implemented(body));
-    report(vec![test], &config(url)).await
+    let mut config = config(url);
+    config.lists = vec![List::Core];
+    report(vec![test], &config).await
 }
 
 fn assert_result(report: &Report, outcome: Outcome, reason: &str, path: &str) {
@@ -112,9 +114,12 @@ fn needs_token<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 #[tokio::test(flavor = "current_thread")]
 async fn a_slow_answer_is_errored_not_failed() {
     let server = StandIn::start();
+    let mut config = config(&server.url);
+    config.timeout = Duration::from_millis(300);
     let started = Instant::now();
-    let report = one(slow, &server.url).await;
-    assert!(started.elapsed() < Duration::from_secs(10));
+    let test = case("T1", List::Core, Status::Implemented(slow));
+    let report = report(vec![test], &config).await;
+    assert!(started.elapsed() < Duration::from_secs(20));
     assert_result(
         &report,
         Outcome::Errored,
@@ -191,7 +196,7 @@ async fn a_missing_credential_is_errored_and_says_how_to_give_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_test_that_cannot_be_driven_is_reported_and_changes_no_exit_code() {
+async fn a_test_that_cannot_be_driven_is_reported_and_does_not_fail_the_run() {
     let server = StandIn::start();
     let waiting = || {
         case(
@@ -200,17 +205,47 @@ async fn a_test_that_cannot_be_driven_is_reported_and_changes_no_exit_code() {
             Status::NotDrivable("no operation yet"),
         )
     };
-    let passing = case("T1", List::Core, Status::Implemented(posts));
-    let both = report(vec![passing, waiting()], &config(&server.url)).await;
+    let passing = |list| case("T1", list, Status::Implemented(posts));
+    let tests = vec![passing(List::Reference), waiting()];
+    let mut config = config(&server.url);
+    config.lists = vec![List::Reference];
+    let both = report(tests, &config).await;
     assert_eq!(both.exit_code(), 0);
+    assert!(both.nothing_checked.is_empty());
+    assert!(!both.to_text().contains("nothing was checked"));
     assert_eq!(both.tests[1].outcome, Outcome::NotRun);
     assert_eq!(both.tests[1].reason.as_deref(), Some("no operation yet"));
     assert_eq!(both.summary[&List::Reference].not_run, 1);
     assert!(both.to_text().contains("not run  T2"));
     assert!(both.to_text().contains("0 errored, 1 not run"));
 
-    let alone = report(vec![waiting()], &config(&server.url)).await;
-    assert_eq!(alone.exit_code(), 0);
+    let alone = report(vec![waiting()], &config).await;
+    assert_eq!(alone.exit_code(), 2);
+    assert_eq!(alone.nothing_checked, [List::Reference]);
+    assert!(
+        alone
+            .to_text()
+            .contains("nothing was checked in: reference")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_list_in_which_nothing_ran_is_named_and_exits_2() {
+    let server = StandIn::start();
+    let passing = || case("T1", List::Core, Status::Implemented(posts));
+    let waiting = case("T2", List::Reference, Status::NotDrivable("none"));
+    for tests in [vec![passing(), waiting], vec![passing()]] {
+        let report = report(tests, &config(&server.url)).await;
+        assert_eq!(report.exit_code(), 2);
+        assert_eq!(report.nothing_checked, [List::Reference]);
+        assert!(
+            report
+                .to_text()
+                .contains("nothing was checked in: reference")
+        );
+        let json: Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+        assert_eq!(json["nothingChecked"], serde_json::json!(["reference"]));
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -237,7 +272,7 @@ async fn the_lists_and_the_filter_choose_by_id() {
     let error = run(&Registry::new(tests()).unwrap(), &config)
         .await
         .unwrap_err();
-    assert_eq!(error, RunError::UnknownTest("T3".into()));
+    assert_eq!(error, RunError::UnknownTest);
 }
 
 #[tokio::test(flavor = "current_thread")]

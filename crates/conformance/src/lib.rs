@@ -18,4 +18,4 @@ pub use model::{
 };
 pub use redact::{CredentialError, Credentials, Secret};
 pub use report::{Counts, Outcome, Report, RunTime, SCHEMA_VERSION, TestResult};
-pub use run::{Config, RunError, run};
+pub use run::{Config, LogSink, RunError, run};

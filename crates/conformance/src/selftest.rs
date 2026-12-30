@@ -1,5 +1,5 @@
-//! Not conformance cases. These two exist to prove the runner against its stand-in server,
-//! and no gateway is expected to serve what they ask for.
+//! Not conformance cases. They exist to prove the runner against the test server under
+//! `tests/`, and no gateway is expected to serve what they ask for. They take no credential.
 
 use crate::context::Context;
 use crate::model::{List, Status, Stop, Test, TestFuture};
@@ -22,6 +22,13 @@ pub(crate) fn tests() -> Vec<Test> {
             basis: BASIS,
             status: Status::Implemented(fail),
         },
+        Test {
+            id: "selftest-panic",
+            list: List::Selftest,
+            title: "A test that panics is reported and the run goes on",
+            basis: BASIS,
+            status: Status::Implemented(panics),
+        },
     ]
 }
 
@@ -33,12 +40,16 @@ fn fail<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(expect_ok(context, "/selftest/refused"))
 }
 
+fn panics<'a>(_: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async { boom() })
+}
+
+fn boom() -> Result<(), Stop> {
+    panic!("this panic message must not be printed")
+}
+
 async fn expect_ok(context: &Context<'_>, path: &str) -> Result<(), Stop> {
-    let mut call = context.get(path);
-    if let Some(token) = context.optional_credential("selftest") {
-        call = call.bearer(token);
-    }
-    let response = call.send().await?;
+    let response = context.get(path).secret_fields(&[]).send().await?;
     response.expect_status(200)?;
     let body: serde_json::Value = response.json()?;
     if body["ok"] == true {

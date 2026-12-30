@@ -16,6 +16,28 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::sync::oneshot;
 
+/// The token `/token` hands out.
+pub const ISSUED: &str = "issued-token-0123456789";
+
+/// JSON escapes a gateway may use though it does not have to.
+fn escaped(text: &str) -> String {
+    text.replace('/', r"\/")
+        .replace('&', r"\u0026")
+        .replace('<', r"\u003c")
+}
+
+fn percent(text: &str) -> String {
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub method: String,
@@ -118,6 +140,9 @@ async fn answer(
             (200, r#"{"ok":true}"#.to_owned())
         }
         "/large" => (200, "x".repeat((1 << 20) + 1)),
+        "/token" => (201, format!(r#"{{"token":"{ISSUED}"}}"#)),
+        "/echo/escaped" => (200, format!(r#"{{"echo":"{}"}}"#, escaped(&echo))),
+        "/echo/percent" => (200, format!("seen: {}", percent(&echo))),
         "/text" => (200, "not json".to_owned()),
         "/redirect" => (302, String::new()),
         _ => (404, String::new()),

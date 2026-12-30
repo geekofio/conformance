@@ -13,11 +13,13 @@
 //!     "reason": null,
 //!     "request": {"method": "GET", "path": "/"}
 //!   }],
-//!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notRun": 0}}
+//!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notRun": 0}},
+//!   "nothingChecked": ["core"]
 //! }
 //! ```
 //!
 //! `run` is there only with --run-time. `reason` and `request` are null when there is none.
+//! `nothingChecked` names each selected list in which no test passed or failed.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -81,6 +83,7 @@ pub struct Report {
     pub run: Option<RunTime>,
     pub tests: Vec<TestResult>,
     pub summary: BTreeMap<List, Counts>,
+    pub nothing_checked: Vec<List>,
 }
 
 impl Report {
@@ -96,6 +99,11 @@ impl Report {
                 Outcome::NotRun => counts.not_run += 1,
             }
         }
+        let nothing_checked = summary
+            .iter()
+            .filter(|(_, c)| c.passed + c.failed == 0)
+            .map(|(list, _)| *list)
+            .collect();
         Report {
             schema_version: SCHEMA_VERSION,
             runner: Runner {
@@ -107,14 +115,16 @@ impl Report {
             run: None,
             tests,
             summary,
+            nothing_checked,
         }
     }
 
-    /// 1 if a test failed, else 2 if one could not be judged, else 0.
+    /// 1 if a test failed, else 2 if one could not be judged or a list had nothing checked,
+    /// else 0.
     pub fn exit_code(&self) -> u8 {
         if self.summary.values().any(|c| c.failed > 0) {
             1
-        } else if self.summary.values().any(|c| c.errored > 0) {
+        } else if !self.nothing_checked.is_empty() || self.summary.values().any(|c| c.errored > 0) {
             2
         } else {
             0
@@ -155,6 +165,10 @@ impl Report {
                 c.errored,
                 c.not_run
             );
+        }
+        if !self.nothing_checked.is_empty() {
+            let names: Vec<&str> = self.nothing_checked.iter().map(|l| l.name()).collect();
+            let _ = writeln!(out, "nothing was checked in: {}", names.join(", "));
         }
         if self.lists.contains(&List::Selftest) {
             out.push_str("The self-test says nothing about whether a gateway conforms.\n");

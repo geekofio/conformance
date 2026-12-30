@@ -1,3 +1,14 @@
+//! Credentials, and the redaction of every string that leaves the runner.
+//!
+//! Redacted: each credential, each value registered with `Context::secret` or named by
+//! `Call::secret_fields`, as written, with JSON's `\"` and `\\` escapes, and fully
+//! percent-encoded in either hex case. A logged body that parses as JSON is written out afresh
+//! first, so escapes such as `\/` and `\u0026` are redacted too.
+//!
+//! Not redacted: a secret that comes back transformed any other way (base64, hashed, reversed,
+//! change of case, partly percent-encoded, JSON encoded twice, escapes in a body that is not
+//! JSON), cut short, or split across fields or lines.
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
@@ -106,7 +117,18 @@ impl Credentials {
     }
 }
 
-/// Every string that leaves the runner goes through here.
+/// Encodes every byte outside RFC 3986's unreserved set.
+fn percent(text: &str, upper: bool) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'-' | b'.' | b'_' | b'~' => char::from(b).to_string(),
+            _ if b.is_ascii_alphanumeric() => char::from(b).to_string(),
+            _ if upper => format!("%{b:02X}"),
+            _ => format!("%{b:02x}"),
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(crate) struct Redactor(Mutex<Vec<String>>);
 
@@ -117,10 +139,11 @@ impl Redactor {
         }
         let mut secrets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         secrets.push(secret.to_owned());
-        // A gateway that echoes a secret inside JSON escapes its quotes and backslashes.
         let escaped = secret.replace('\\', "\\\\").replace('"', "\\\"");
-        if escaped != secret {
-            secrets.push(escaped);
+        for form in [escaped, percent(secret, true), percent(secret, false)] {
+            if form != secret {
+                secrets.push(form);
+            }
         }
         // Longest first, so a secret that contains another is removed whole.
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -191,6 +214,15 @@ mod tests {
         let ok = load("a=V", Some("long-enough\n")).unwrap();
         assert_eq!(ok.get("a").unwrap().expose(), "long-enough");
         assert!(!format!("{ok:?}").contains("long-enough"));
+    }
+
+    #[test]
+    fn redacts_percent_encoding_in_either_case() {
+        let redactor = Redactor::default();
+        redactor.add("ab/cd<ef&gh");
+        for echoed in ["ab%2Fcd%3Cef%26gh", "ab%2fcd%3cef%26gh"] {
+            assert_eq!(redactor.clean(echoed, 100), "[redacted]");
+        }
     }
 
     #[test]
