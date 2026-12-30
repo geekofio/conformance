@@ -19,4 +19,4 @@ cd conformance
 cargo run --release -- https://gateway.example
 ```
 
-It exits with status 2 when nothing was checked in a list you selected, and with no cases that is every run. `cargo run -- --help` lists the options. `cargo test` runs the runner's own tests against a stand-in server on your machine.
+With no cases, this run says that nothing was checked and exits with status 2. `cargo run -- --help` lists the options. `cargo test` runs the runner's own tests against a stand-in server on your machine.
