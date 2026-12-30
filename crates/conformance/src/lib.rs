@@ -20,7 +20,8 @@ pub use context::{Client, Context};
 pub use credentials::{CredentialError, Credentials, Role, Secret};
 pub use hyper::Method;
 pub use model::{
-    Effect, List, Registry, RegistryError, RequestLine, Status, Stop, Test, TestFn, TestFuture,
+    Effect, List, Phase, Registry, RegistryError, RequestLine, Status, Stop, Test, TestFn,
+    TestFuture,
 };
-pub use report::{Counts, Outcome, Report, RunTime, SCHEMA_VERSION, TestResult};
+pub use report::{Counts, Incomplete, Outcome, Report, RunTime, SCHEMA_VERSION, TestResult};
 pub use run::{Config, LogSink, RunError, run};

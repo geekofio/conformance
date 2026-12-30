@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::client::{HttpClient, MAX_BODY_BYTES, MAX_BODY_CEILING};
-use crate::context::Context;
+use crate::context::{Context, Record};
 use crate::credentials::Secret;
 use crate::model::{Effect, RequestLine, Stop};
 
@@ -95,14 +95,17 @@ impl<'c, 'a> Call<'c, 'a> {
         self
     }
 
-    /// Sends the request. An answer of `no_executor` is an error that ends the test unjudged.
-    pub async fn send(self) -> Result<Response, Stop> {
+    /// Sends the request. An answer of `no_executor` is an error that leaves the test unjudged,
+    /// except to `stop`, which may never give it.
+    pub async fn send(self) -> Result<Response<'c>, Stop> {
         let path = self.path.split(['?', '#']).next().unwrap_or_default();
         let line = RequestLine {
             method: self.method.to_string(),
             path: path.to_owned(),
         };
-        let errored = |reason: &str| Stop::errored(reason).at(&line);
+        let record = &self.context.record;
+        let errored = |reason: &str| record.note(Stop::errored(reason).at(&line));
+        let may_be_unbuilt = !(self.method == Method::POST && path == "/v0/steward/stop");
 
         // The test-instance guard rests on this.
         if self.context.effect == Effect::ReadOnly
@@ -149,14 +152,15 @@ impl<'c, 'a> Call<'c, 'a> {
                     .log(&format!("{} {} -> {status}", line.method, line.path));
                 self.context
                     .log_body(&body, &self.secret_fields, self.no_secrets);
-                if is_not_built(status, &body) {
-                    let _ = self.context.not_built.set(line.clone());
+                if may_be_unbuilt && is_not_built(status, &body) {
+                    let _ = record.not_built.set(line.clone());
                     return Err(Stop::not_built().at(&line));
                 }
                 Ok(Response {
                     status,
                     body,
                     request: line,
+                    record,
                 })
             }
             Err(reason) => {
@@ -189,18 +193,20 @@ fn is_not_built(status: u16, body: &[u8]) -> bool {
             .is_some_and(|r| r.outcome == "refused" && r.reason == "no_executor")
 }
 
-pub struct Response {
+pub struct Response<'c> {
     pub status: u16,
     body: Vec<u8>,
     request: RequestLine,
+    record: &'c Record,
 }
 
-impl Response {
+impl Response<'_> {
     pub fn fail(&self, reason: impl Into<String>) -> Stop {
-        Stop::failed(reason).at(&self.request)
+        self.record.note(Stop::failed(reason).at(&self.request))
     }
 
-    /// Fails the test unless the status is `status`.
+    /// Fails the test unless the status is `status`. The failure counts even if the test goes on
+    /// to meet `no_executor`, so a test that only wants to branch reads `status`.
     pub fn expect_status(&self, status: u16) -> Result<(), Stop> {
         if self.status == status {
             Ok(())
@@ -216,11 +222,11 @@ impl Response {
     /// The body as JSON. One that does not parse is an error, not a failure.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Stop> {
         serde_json::from_slice(&self.body).map_err(|_| {
-            Stop::errored(format!(
+            let reason = format!(
                 "the {} response is not the JSON the test expects",
                 self.status
-            ))
-            .at(&self.request)
+            );
+            self.record.note(Stop::errored(reason).at(&self.request))
         })
     }
 }

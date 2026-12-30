@@ -198,7 +198,7 @@ async fn answer(
             (200, r#"{"ok":true}"#.to_owned())
         }
         "/selftest/refused" => (403, format!(r#"{{"ok":false,"echo":"{echo}"}}"#)),
-        "/selftest/not-built" => (501, NOT_BUILT.to_owned()),
+        "/selftest/not-built" | "/v0/steward/stop" => (501, NOT_BUILT.to_owned()),
         "/read-back/not-built" => (200, NOT_BUILT.to_owned()),
         "/forbidden/no-executor" => (403, NOT_BUILT.to_owned()),
         "/other/501" => (

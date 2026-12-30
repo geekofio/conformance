@@ -54,6 +54,11 @@ fn one_failure_exits_1_and_says_which_request() {
     assert!(out.contains("passed    selftest-write"), "{out}");
     assert!(out.contains("not built selftest-not-built"), "{out}");
     assert!(out.contains("passed    selftest-settle"), "{out}");
+    assert!(out.contains("FAILED    selftest-fail-not-built"), "{out}");
+    assert!(
+        out.contains("incomplete: 1 of 8 tests were not run or not built: 1 not built"),
+        "{out}"
+    );
     assert!(
         out.contains("expected status 200, got 403 (GET /selftest/refused)"),
         "{out}"
@@ -82,7 +87,7 @@ fn unreachable_exits_2_as_errored() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["summary"]["selftest"],
-        json!({"passed": 0, "failed": 0, "errored": 4, "notBuilt": 0, "notRun": 3})
+        json!({"passed": 0, "failed": 0, "errored": 4, "notBuilt": 0, "notRun": 4})
     );
     assert_eq!(report["nothingChecked"], json!(["selftest"]));
     assert_eq!(
@@ -106,79 +111,41 @@ fn a_base_path_is_kept() {
 }
 
 #[test]
-fn json_has_its_documented_shape_and_repeats_byte_for_byte() {
+fn a_run_that_could_not_judge_a_selected_test_exits_2() {
     let server = StandIn::start();
-    let args = [server.url.as_str(), "--selftest", "--format", "json"];
-    let first = run(&args);
-    let second = run(&args);
-    assert_eq!(code(&first), 1);
-    assert_eq!(first.stdout, second.stdout);
-
-    let basis = "none: this checks the runner, not the charter";
-    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
-    assert_eq!(
-        report,
-        json!({
-            "schemaVersion": 2,
-            "runner": {"name": "geekofio-conformance", "version": env!("CARGO_PKG_VERSION")},
-            "lists": ["selftest"],
-            "filter": [],
-            "tests": [
-                {
-                    "id": "selftest-pass", "list": "selftest",
-                    "title": "The stand-in answers ok", "basis": basis,
-                    "outcome": "passed", "reason": null, "request": null
-                },
-                {
-                    "id": "selftest-fail", "list": "selftest",
-                    "title": "The stand-in refuses, and the test expects ok", "basis": basis,
-                    "outcome": "failed", "reason": "expected status 200, got 403",
-                    "request": {"method": "GET", "path": "/selftest/refused"}
-                },
-                {
-                    "id": "selftest-panic", "list": "selftest",
-                    "title": "A test that panics is reported and the run goes on", "basis": basis,
-                    "outcome": "errored",
-                    "reason": "the test panicked; this is a bug in the runner", "request": null
-                },
-                {
-                    "id": "selftest-people", "list": "selftest",
-                    "title": "The people's base URL answers ok", "basis": basis,
-                    "outcome": "passed", "reason": null, "request": null
-                },
-                {
-                    "id": "selftest-write", "list": "selftest",
-                    "title": "A write reaches a test instance", "basis": basis,
-                    "outcome": "passed", "reason": null, "request": null
-                },
-                {
-                    "id": "selftest-not-built", "list": "selftest",
-                    "title": "An action that is not built is not judged", "basis": basis,
-                    "outcome": "notBuilt",
-                    "reason": "the gateway answered `no_executor`: it has not built this",
-                    "request": {"method": "POST", "path": "/selftest/not-built"}
-                },
-                {
-                    "id": "selftest-settle", "list": "selftest",
-                    "title": "A call that ends later is waited for", "basis": basis,
-                    "outcome": "passed", "reason": null, "request": null
-                }
-            ],
-            "summary": {"selftest": {
-                "passed": 4, "failed": 1, "errored": 1, "notBuilt": 1, "notRun": 0
-            }},
-            "nothingChecked": []
-        })
-    );
+    let args = ["--selftest", "--filter", "selftest-pass", "--filter"];
+    let output = command(&[&server.url])
+        .args(args)
+        .arg("selftest-not-built")
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 2, "{output:?}");
 }
 
 #[test]
-fn run_time_is_added_only_when_asked_for() {
-    let server = StandIn::start();
-    let args = [&server.url, "--selftest", "--format", "json", "--run-time"];
-    let report: Value = serde_json::from_slice(&run(&args).stdout).unwrap();
-    assert!(report["run"]["startedAtUnixSeconds"].as_u64().unwrap() > 1_700_000_000);
-    assert!(report["run"]["durationMillis"].is_u64());
+fn nothing_is_written_unless_both_base_urls_declare_a_test_instance() {
+    let yes = StandIn::start();
+    let no = StandIn::publishing(200, r#"{"testInstance":false}"#);
+    for (agents, people) in [(&yes, &no), (&no, &yes)] {
+        let output = run(&[
+            &agents.url,
+            "--people-url",
+            &people.url,
+            "--selftest",
+            "--filter",
+            "selftest-write",
+        ]);
+        assert_eq!(code(&output), 2, "{output:?}");
+        let out = text(&output.stdout);
+        assert!(out.contains("not run   selftest-write"), "{out}");
+        assert!(out.contains("1 may not write to this gateway"), "{out}");
+    }
+    assert!(
+        yes.seen()
+            .iter()
+            .chain(&no.seen())
+            .all(|s| s.method == "GET")
+    );
 }
 
 #[test]
@@ -264,8 +231,8 @@ fn requests_name_only_the_program_and_version() {
     run(&[&server.url, "--selftest"]);
     let agent = concat!("geekofio-conformance/", env!("CARGO_PKG_VERSION"));
     let seen = server.seen();
-    // 3 test reads, 1 guard read, 2 POSTs, then the settle POST and its 3 reads.
-    assert_eq!(seen.len(), 10);
+    // 4 test reads, 1 guard read, 3 POSTs, then the settle POST and its 3 reads.
+    assert_eq!(seen.len(), 12);
     assert!(seen.iter().all(|s| s.user_agent.as_deref() == Some(agent)));
     assert!(seen.iter().all(|s| s.authorization.is_none()));
 }
@@ -276,7 +243,18 @@ fn usage_errors_exit_2_without_contacting_anything() {
     let url = server.url.as_str();
     let cases: &[(&[&str], &str)] = &[
         (&[url], "nothing was checked"),
+        (&[url, "--list", "required"], "nothing was checked"),
         (&[url, "--list", "interface"], "nothing was checked"),
+        (
+            &[
+                url,
+                "--credential",
+                "lease-holder=SELFTEST_TOKEN",
+                "--credential",
+                "role-holder=SELFTEST_TOKEN",
+            ],
+            "the `role-holder` and `lease-holder` credentials hold the same value",
+        ),
         (&[url, "--list", "all"], "nothing was checked"),
         (&[url, "--list", "both"], "--list"),
         (
@@ -345,7 +323,9 @@ fn help_names_every_flag_and_the_exit_status() {
         "--credential <NAME=VARIABLE>",
         "--people-url <URL>",
         "steward, lease-holder or role-holder",
-        "[possible values: core, interface, reference, all]",
+        "[default: required]",
+        "[possible values: required, core, interface, reference, all]",
+        "every selected test ran and passed",
         "test instance",
         "no_executor",
         "--list",

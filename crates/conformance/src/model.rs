@@ -41,6 +41,14 @@ pub enum Effect {
     Writes,
 }
 
+/// When in a run a test goes. Phases run in this order, and registry order holds within one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phase {
+    /// Needs the gateway as it was started, before any test has changed it.
+    Untouched,
+    Normal,
+}
+
 pub enum Status {
     Implemented(TestFn),
     NotDrivable(&'static str),
@@ -53,6 +61,7 @@ pub struct Test {
     /// The charter sentence or section the test rests on.
     pub basis: &'static str,
     pub effect: Effect,
+    pub phase: Phase,
     /// The credentials the test uses. It is not run unless all are given.
     pub needs: &'static [Role],
     pub status: Status,
@@ -109,8 +118,8 @@ pub(crate) enum StopKind {
     NotBuilt,
 }
 
-/// Why a test did not pass.
-#[derive(Debug)]
+/// Why a test did not pass. A test gets one from its context or an answer, which record it.
+#[derive(Debug, Clone)]
 pub struct Stop {
     pub(crate) kind: StopKind,
     pub(crate) reason: String,
@@ -126,13 +135,11 @@ impl Stop {
         }
     }
 
-    /// The gateway answered, and the answer is wrong.
-    pub fn failed(reason: impl Into<String>) -> Self {
+    pub(crate) fn failed(reason: impl Into<String>) -> Self {
         Stop::new(StopKind::Failed, reason)
     }
 
-    /// The test could not tell whether the gateway is right or wrong.
-    pub fn errored(reason: impl Into<String>) -> Self {
+    pub(crate) fn errored(reason: impl Into<String>) -> Self {
         Stop::new(StopKind::Errored, reason)
     }
 
@@ -144,7 +151,7 @@ impl Stop {
         )
     }
 
-    pub fn at(mut self, request: &RequestLine) -> Self {
+    pub(crate) fn at(mut self, request: &RequestLine) -> Self {
         self.request = Some(request.clone());
         self
     }

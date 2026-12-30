@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use common::{StandIn, TEST_INSTANCE, closed_url, reads};
 use geekofio_conformance::{
-    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Registry, Report, Status, Test,
-    TestFn, TestFuture, run,
+    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Registry, Report, Status,
+    Test, TestFn, TestFuture, run,
 };
 
 fn writes<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
@@ -26,6 +26,7 @@ fn case(id: &'static str, effect: Effect, body: TestFn) -> Test {
         title: "a guard test",
         basis: "none",
         effect,
+        phase: Phase::Normal,
         needs: &[],
         status: Status::Implemented(body),
     }
@@ -60,7 +61,8 @@ fn assert_nothing_written(report: &Report, reason: &str, servers: &[&StandIn]) {
         assert_eq!(result.reason.as_deref(), Some(reason));
     }
     assert_eq!(report.tests[1].outcome, Outcome::Passed);
-    assert_eq!(report.exit_code(), 0);
+    assert_eq!(report.incomplete.writes_refused, 2);
+    assert_eq!(report.exit_code(), 2);
     for server in servers {
         assert!(server.seen().iter().all(|s| s.method == "GET"));
     }

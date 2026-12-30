@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use common::{StandIn, reads, report};
 use geekofio_conformance::{
-    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Report, Role, Status, Stop, Test,
-    TestFn, TestFuture,
+    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Report, Role, Status,
+    Stop, Test, TestFn, TestFuture,
 };
 use serde_json::Value;
 
@@ -20,20 +20,22 @@ fn case(id: &'static str, list: List, body: TestFn) -> Test {
         title: "a runner test",
         basis: "none",
         effect: Effect::Writes,
+        phase: Phase::Normal,
         needs: &[],
         status: Status::Implemented(body),
     }
 }
 
 fn config(url: &str, credentials: &[&str]) -> Config {
-    let specs: Vec<String> = credentials.iter().map(|n| format!("{n}=VAR")).collect();
+    let specs: Vec<String> = credentials.iter().map(|n| format!("{n}={n}")).collect();
     Config {
         agents: BaseUrl::parse(url).unwrap(),
         people: BaseUrl::parse(url).unwrap(),
         lists: vec![List::Core, List::Interface],
         filter: Vec::new(),
         timeout: Duration::from_secs(30),
-        credentials: Credentials::from_specs(&specs, |_| Some(TOKEN.into())).unwrap(),
+        credentials: Credentials::from_specs(&specs, |name| Some(format!("{TOKEN}-{name}")))
+            .unwrap(),
         log: None,
     }
 }
@@ -118,7 +120,9 @@ async fn a_list_in_which_everything_is_not_built_checked_nothing() {
         case("I1", List::Interface, reads),
     ];
     let second = report(tests, &config(&server.url, &[])).await;
-    assert_eq!(second.exit_code(), 0);
+    assert!(second.nothing_checked.is_empty());
+    assert_eq!(second.incomplete.not_built, 1);
+    assert_eq!(second.exit_code(), 2);
 }
 
 fn asks_both<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
@@ -248,7 +252,7 @@ fn waits<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         if wait_for(context, 60).await? {
             Ok(())
         } else {
-            Err(Stop::failed("still not done"))
+            Err(context.failed("still not done"))
         }
     })
 }
@@ -256,7 +260,7 @@ fn waits<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 fn gives_up<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         if wait_for(context, 0).await? {
-            Err(Stop::failed("done too soon"))
+            Err(context.failed("done too soon"))
         } else {
             Ok(())
         }

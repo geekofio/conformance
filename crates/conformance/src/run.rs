@@ -1,4 +1,3 @@
-use std::cell::OnceCell;
 use std::fmt;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -6,12 +5,12 @@ use std::task::Poll;
 use std::time::Duration;
 
 use crate::client::{BaseUrl, HttpClient};
-use crate::context::Context;
+use crate::context::{Context, Record};
 use crate::credentials::{Credentials, Role};
 use crate::guard;
 use crate::model::{Effect, List, Registry, RequestLine, Status, Stop, StopKind, Test, TestFn};
 use crate::redact::Redactor;
-use crate::report::{Outcome, Report, TestResult};
+use crate::report::{Gap, Outcome, Report, TestResult};
 
 const REASON_CHARS: usize = 500;
 
@@ -78,14 +77,16 @@ struct Verdict {
     outcome: Outcome,
     reason: Option<String>,
     request: Option<RequestLine>,
+    gap: Option<Gap>,
 }
 
 impl Verdict {
-    fn not_run(reason: String) -> Self {
+    fn not_run(gap: Gap, reason: String) -> Self {
         Verdict {
             outcome: Outcome::NotRun,
             reason: Some(reason),
             request: None,
+            gap: Some(gap),
         }
     }
 
@@ -98,8 +99,41 @@ impl Verdict {
             },
             reason: Some(stop.reason),
             request: stop.request,
+            gap: None,
         }
     }
+}
+
+/// The verdict on a test that has run. `no_executor` leaves it unjudged, unless it also met a
+/// failure or an error that does not come from that answer.
+fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
+    let result = result.unwrap_or_else(|| {
+        Err(Stop::errored(
+            "the test panicked; this is a bug in the runner",
+        ))
+    });
+    let Some(request) = record.not_built.get() else {
+        return match result {
+            Err(stop) => Verdict::stopped(stop),
+            Ok(()) => Verdict {
+                outcome: Outcome::Passed,
+                reason: None,
+                request: None,
+                gap: None,
+            },
+        };
+    };
+    let returned = result.err().filter(|stop| stop.kind != StopKind::NotBuilt);
+    let met = [
+        returned,
+        record.failed.get().cloned(),
+        record.errored.get().cloned(),
+    ];
+    let worst = met
+        .into_iter()
+        .flatten()
+        .min_by_key(|stop| stop.kind != StopKind::Failed);
+    Verdict::stopped(worst.unwrap_or_else(|| Stop::not_built().at(request)))
 }
 
 /// What the tests of one run share.
@@ -121,7 +155,7 @@ impl Run<'_> {
             credentials: &self.config.credentials,
             redactor: &self.redactor,
             log: self.config.log.as_deref(),
-            not_built: OnceCell::new(),
+            record: Record::default(),
         }
     }
 
@@ -134,27 +168,15 @@ impl Run<'_> {
     async fn execute(&self, test: &Test, body: TestFn) -> Verdict {
         let context = self.context(test.id, test.effect, test.needs);
         let result = unwound(body, &context).await;
-        // A test that carries on after `no_executor` is still not judged.
-        if let Some(request) = context.not_built.get() {
-            return Verdict::stopped(Stop::not_built().at(request));
-        }
-        match result {
-            None => Verdict::stopped(Stop::errored(
-                "the test panicked; this is a bug in the runner",
-            )),
-            Some(Err(stop)) => Verdict::stopped(stop),
-            Some(Ok(())) => Verdict {
-                outcome: Outcome::Passed,
-                reason: None,
-                request: None,
-            },
-        }
+        judge(result, &context.record)
     }
 
     /// `guard` holds the answer once a writing test has asked for it.
     async fn verdict(&self, test: &Test, guard: &mut Option<Result<(), String>>) -> Verdict {
         let body = match test.status {
-            Status::NotDrivable(why) => return Verdict::not_run(why.to_owned()),
+            Status::NotDrivable(why) => {
+                return Verdict::not_run(Gap::NotDrivable, why.to_owned());
+            }
             Status::Implemented(body) => body,
         };
         let missing: Vec<String> = test
@@ -164,21 +186,23 @@ impl Run<'_> {
             .map(|role| format!("`{}`", role.name()))
             .collect();
         if !missing.is_empty() {
-            return Verdict::not_run(format!("no credential for {}", missing.join(" and ")));
+            let reason = format!("no credential for {}", missing.join(" and "));
+            return Verdict::not_run(Gap::MissingCredential, reason);
         }
         if test.effect == Effect::Writes {
             if guard.is_none() {
                 *guard = Some(self.guard().await);
             }
             if let Some(Err(why)) = guard {
-                return Verdict::not_run(why.clone());
+                return Verdict::not_run(Gap::WritesRefused, why.clone());
             }
         }
         self.execute(test, body).await
     }
 }
 
-/// Runs the selected tests one at a time, in registry order: they share the gateway's state.
+/// Runs the selected tests one at a time, by phase and then registry order: they share the
+/// gateway's state.
 ///
 /// A test that panics is reported as errored. The caller's panic hook still sees the message,
 /// unredacted, so a program that prints reports installs one that does not print it.
@@ -196,13 +220,14 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
     if !config.filter.iter().all(known) {
         return Err(RunError::UnknownTest);
     }
-    let selected: Vec<&Test> = in_lists
+    let mut selected: Vec<&Test> = in_lists
         .into_iter()
         .filter(|test| config.filter.is_empty() || config.filter.iter().any(|id| id == test.id))
         .collect();
     if selected.is_empty() {
         return Err(RunError::NoTests);
     }
+    selected.sort_by_key(|test| test.phase);
 
     let client =
         |base: &BaseUrl| HttpClient::new(base.clone(), config.timeout).map_err(RunError::Client);
@@ -232,6 +257,7 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
                 r.path = clean(&r.path);
                 r
             }),
+            gap: verdict.gap,
         });
     }
     Ok(Report::new(

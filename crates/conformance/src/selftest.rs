@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::context::{Client, Context};
-use crate::model::{Effect, List, Status, Stop, Test, TestFn, TestFuture};
+use crate::model::{Effect, List, Phase, Status, Stop, Test, TestFn, TestFuture};
 
 const BASIS: &str = "none: this checks the runner, not the charter";
 
@@ -17,6 +17,7 @@ fn test(id: &'static str, title: &'static str, effect: Effect, body: TestFn) -> 
         title,
         basis: BASIS,
         effect,
+        phase: Phase::Normal,
         needs: &[],
         status: Status::Implemented(body),
     }
@@ -55,6 +56,12 @@ pub(crate) fn tests() -> Vec<Test> {
             "An action that is not built is not judged",
             Writes,
             not_built,
+        ),
+        test(
+            "selftest-fail-not-built",
+            "A failure stands when a later action is not built",
+            Writes,
+            fail_then_not_built,
         ),
         test(
             "selftest-settle",
@@ -98,6 +105,17 @@ fn not_built<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(async move {
         let call = context.agents().post("/selftest/not-built");
         call.no_secrets().send().await?.expect_status(200)
+    })
+}
+
+fn fail_then_not_built<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+    Box::pin(async move {
+        let call = context.agents().get("/selftest/refused");
+        let judged = call.no_secrets().send().await?.expect_status(200);
+        // As a clean-up would, and `?` hands its error back in place of the failure.
+        let call = context.agents().post("/selftest/not-built");
+        call.no_secrets().send().await?;
+        judged
     })
 }
 

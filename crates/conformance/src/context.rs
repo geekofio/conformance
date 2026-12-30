@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::call::Call;
 use crate::client::HttpClient;
 use crate::credentials::{Credentials, Role, Secret};
-use crate::model::{Effect, RequestLine, Stop};
+use crate::model::{Effect, RequestLine, Stop, StopKind};
 use crate::redact::Redactor;
 use crate::wait;
 
@@ -23,8 +23,32 @@ pub struct Context<'a> {
     pub(crate) credentials: &'a Credentials,
     pub(crate) redactor: &'a Redactor,
     pub(crate) log: Option<&'a dyn Fn(&str)>,
-    /// The first request answered `no_executor`. It decides the outcome even if the test goes on.
+    pub(crate) record: Record,
+}
+
+/// What a test has met so far, whatever it then does with it.
+#[derive(Default)]
+pub(crate) struct Record {
+    /// The first request answered `no_executor`.
     pub(crate) not_built: OnceCell<RequestLine>,
+    /// The first failure and the first error from before that request.
+    pub(crate) failed: OnceCell<Stop>,
+    pub(crate) errored: OnceCell<Stop>,
+}
+
+impl Record {
+    pub(crate) fn note(&self, stop: Stop) -> Stop {
+        let cell = match stop.kind {
+            StopKind::Failed => &self.failed,
+            StopKind::Errored => &self.errored,
+            StopKind::NotBuilt => return stop,
+        };
+        if self.not_built.get().is_none() {
+            // Only the first is kept.
+            let _ = cell.set(stop.clone());
+        }
+        stop
+    }
 }
 
 /// Requests to one of the two base URLs.
@@ -64,18 +88,28 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// The gateway answered, and the answer is wrong. `Response::fail` also says which request.
+    pub fn failed(&self, reason: impl Into<String>) -> Stop {
+        self.record.note(Stop::failed(reason))
+    }
+
+    /// The test could not tell whether the gateway is right or wrong.
+    pub fn errored(&self, reason: impl Into<String>) -> Stop {
+        self.record.note(Stop::errored(reason))
+    }
+
     /// The token for a role the test declared in `Test::needs`.
     pub fn credential(&self, role: Role) -> Result<&'a Secret, Stop> {
         let name = role.name();
         if !self.needs.contains(&role) {
-            return Err(Stop::errored(format!(
+            return Err(self.errored(format!(
                 "the test uses the `{name}` credential without declaring it; this is a bug in the \
                  suite"
             )));
         }
         self.credentials
             .get(role)
-            .ok_or_else(|| Stop::errored(format!("the `{name}` credential was not given")))
+            .ok_or_else(|| self.errored(format!("the `{name}` credential was not given")))
     }
 
     /// Calls `probe` until it gives a value, or gives `None` once the bound has passed.
@@ -89,7 +123,9 @@ impl<'a> Context<'a> {
         interval: Duration,
         probe: impl AsyncFnMut() -> Result<Option<T>, Stop>,
     ) -> Result<Option<T>, Stop> {
-        wait::poll(wait::bound(declared_seconds), interval, probe).await
+        wait::poll(wait::bound(declared_seconds), interval, probe)
+            .await
+            .map_err(|stop| self.record.note(stop))
     }
 
     /// Registers a value to be redacted from every later output, and wraps it for `bearer`.
@@ -116,7 +152,7 @@ impl<'a> Context<'a> {
     pub fn idempotency_key(&self) -> Result<String, Stop> {
         let mut bytes = [0u8; 16];
         if !self.agents.random(&mut bytes) {
-            return Err(Stop::errored("the system gave no random bytes"));
+            return Err(self.errored("the system gave no random bytes"));
         }
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         Ok(format!("conformance-{hex}"))

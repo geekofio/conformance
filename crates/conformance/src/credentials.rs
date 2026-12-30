@@ -7,10 +7,11 @@ const MIN_SECRET_LEN: usize = 8;
 /// Who a supplied token belongs to. Agents' tokens are not supplied: a test has them issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
+    /// The reference instance's steward, who holds the lease on a test instance.
     Steward,
-    /// The holder of the lease, who may be the steward.
+    /// The person who holds the lease.
     LeaseHolder,
-    /// A person who holds a role and is neither of the others.
+    /// A person who holds a role and no lease, so neither of the others.
     RoleHolder,
 }
 
@@ -54,15 +55,27 @@ pub enum CredentialError {
     Duplicate(usize),
     Unset(usize),
     Unusable(usize),
+    /// `role-holder` was given the token of this role, which another person holds.
+    SamePerson(Role),
 }
 
 impl fmt::Display for CredentialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (CredentialError::Syntax(position)
-        | CredentialError::UnknownName(position)
-        | CredentialError::Duplicate(position)
-        | CredentialError::Unset(position)
-        | CredentialError::Unusable(position)) = self;
+        let position = match self {
+            CredentialError::Syntax(position)
+            | CredentialError::UnknownName(position)
+            | CredentialError::Duplicate(position)
+            | CredentialError::Unset(position)
+            | CredentialError::Unusable(position) => position,
+            CredentialError::SamePerson(other) => {
+                return write!(
+                    f,
+                    "the `role-holder` and `{}` credentials hold the same value, and they are two \
+                     people",
+                    other.name()
+                );
+            }
+        };
         match position {
             1 => f.write_str("the first --credential")?,
             2 => f.write_str("the second --credential")?,
@@ -85,6 +98,7 @@ impl fmt::Display for CredentialError {
                 ": the value must be at least {MIN_SECRET_LEN} printable ASCII characters with no \
                  spaces"
             ),
+            CredentialError::SamePerson(_) => Ok(()),
         }
     }
 }
@@ -129,6 +143,16 @@ impl Credentials {
                 return Err(CredentialError::Duplicate(position));
             }
         }
+        if let Some(role_holder) = found.get(&Role::RoleHolder) {
+            for other in [Role::LeaseHolder, Role::Steward] {
+                if found
+                    .get(&other)
+                    .is_some_and(|t| t.expose() == role_holder.expose())
+                {
+                    return Err(CredentialError::SamePerson(other));
+                }
+            }
+        }
         Ok(Credentials(found))
     }
 
@@ -151,6 +175,28 @@ mod tests {
 
     fn load(spec: &str, value: Option<&str>) -> Result<Credentials, CredentialError> {
         Credentials::from_specs(&[spec.to_owned()], |_| value.map(str::to_owned))
+    }
+
+    #[test]
+    fn the_role_holder_is_a_different_person_from_the_other_two() {
+        let load = |specs: &[&str]| {
+            let specs: Vec<String> = specs.iter().map(|s| (*s).to_owned()).collect();
+            Credentials::from_specs(&specs, |variable| Some(format!("token-of-{variable}")))
+        };
+        for other in [Role::LeaseHolder, Role::Steward] {
+            let name = other.name();
+            let error = load(&["role-holder=A", &format!("{name}=A")]).unwrap_err();
+            assert_eq!(error, CredentialError::SamePerson(other));
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the `role-holder` and `{name}` credentials hold the same value, and they are \
+                     two people"
+                )
+            );
+        }
+        // On a test instance the steward holds the lease, so those two share a token.
+        assert!(load(&["steward=A", "lease-holder=A", "role-holder=B"]).is_ok());
     }
 
     #[test]

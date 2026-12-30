@@ -19,12 +19,12 @@ use geekofio_conformance::{
     version,
     after_help = "A test that writes runs only if GET /v0/published says the gateway is a test \
                   instance, at each base URL if they differ.\n\n\
-                  Exit status: 0 if a test passed in every selected list and none failed or \
-                  errored; 1 if any failed; 2 if the command was wrong, nothing was checked in a \
-                  selected list, or a test could not be judged (no connection, a timeout, an \
-                  unreadable answer). A test is listed as not run if it cannot be driven yet, \
-                  lacks a credential or would write where it may not, and as not built if the \
-                  gateway answers no_executor. Neither counts as checked."
+                  Exit status: 0 if every selected test ran and passed; 1 if any failed; \
+                  otherwise 2: the command was wrong, nothing was checked in a selected list, a \
+                  test was errored (no connection, a timeout, an unreadable answer) or the run is \
+                  incomplete. It is incomplete if a test was not run, because it cannot be driven \
+                  yet, lacks a credential or would write where it may not, or if the gateway \
+                  answered no_executor, which reports the test as not built."
 )]
 struct Args {
     /// The gateway's base URL for agents, and for people too unless --people-url is given
@@ -40,7 +40,8 @@ struct Args {
 
     /// Take a role's token from the environment variable VARIABLE (repeatable)
     ///
-    /// NAME is steward, lease-holder or role-holder. A test that lacks one it needs is not run.
+    /// NAME is steward, lease-holder or role-holder. The role-holder is a different person from
+    /// the other two. A test that lacks one it needs is not run.
     #[arg(
         long = "credential",
         value_name = "NAME=VARIABLE",
@@ -49,7 +50,9 @@ struct Args {
     credentials: Vec<String>,
 
     /// Which list of tests to run
-    #[arg(long, value_enum, default_value_t = Selection::Core)]
+    ///
+    /// required is core and interface, which every gateway must pass.
+    #[arg(long, value_enum, default_value_t = Selection::Required)]
     list: Selection,
 
     /// Run the runner's self-tests instead of a list
@@ -84,6 +87,7 @@ struct Args {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Selection {
+    Required,
     Core,
     Interface,
     Reference,
@@ -122,6 +126,7 @@ fn execute(args: Args) -> Result<u8, String> {
         vec![List::Selftest]
     } else {
         match args.list {
+            Selection::Required => vec![List::Core, List::Interface],
             Selection::Core => vec![List::Core],
             Selection::Interface => vec![List::Interface],
             Selection::Reference => vec![List::Reference],

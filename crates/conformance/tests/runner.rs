@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use common::{ISSUED, StandIn, reads, report};
 use geekofio_conformance::{
-    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Registry, RegistryError, Report,
-    RunError, Status, Stop, Test, TestFn, TestFuture, run,
+    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Registry, RegistryError,
+    Report, RunError, Status, Test, TestFn, TestFuture, run,
 };
 use serde_json::Value;
 
@@ -19,6 +19,7 @@ fn case(id: &'static str, list: List, status: Status) -> Test {
         title: "a runner test",
         basis: "none",
         effect: Effect::ReadOnly,
+        phase: Phase::Normal,
         needs: &[],
         status,
     }
@@ -187,7 +188,7 @@ async fn a_secret_a_test_puts_in_its_reason_is_redacted() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_test_that_cannot_be_driven_is_reported_and_does_not_fail_the_run() {
+async fn a_test_that_cannot_be_driven_leaves_the_run_incomplete() {
     let server = StandIn::start();
     let waiting = || {
         case(
@@ -201,7 +202,9 @@ async fn a_test_that_cannot_be_driven_is_reported_and_does_not_fail_the_run() {
     let mut config = config(&server.url);
     config.lists = vec![List::Reference];
     let both = report(tests, &config).await;
-    assert_eq!(both.exit_code(), 0);
+    assert_eq!(both.exit_code(), 2);
+    assert_eq!(both.incomplete.not_drivable, 1);
+    assert_eq!(both.incomplete.total(), 1);
     assert!(both.nothing_checked.is_empty());
     assert!(!both.to_text().contains("nothing was checked"));
     assert_eq!(both.tests[1].outcome, Outcome::NotRun);
@@ -296,8 +299,8 @@ fn the_shipped_registry_holds_no_conformance_case() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stopped_test_without_a_request_has_none() {
-    fn stops<'a>(_: &'a Context<'a>) -> TestFuture<'a> {
-        Box::pin(async { Err(Stop::failed("no reason to ask")) })
+    fn stops<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+        Box::pin(async move { Err(context.failed("no reason to ask")) })
     }
     let server = StandIn::start();
     let report = one(stops, &server.url).await;

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use common::{AWKWARD, ISSUED, StandIn, closed_url};
 use geekofio_conformance::{
-    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Registry, Role, Status, Test,
-    TestFn, TestFuture, run,
+    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Registry, Role, Status,
+    Test, TestFn, TestFuture, run,
 };
 use serde_json::Value;
 
@@ -48,6 +48,7 @@ async fn everything_as(effect: Effect, body: TestFn, url: &str) -> (Outcome, Str
         title: "a secrets test",
         basis: "none",
         effect,
+        phase: Phase::Normal,
         needs: &[Role::Steward],
         status: Status::Implemented(body),
     };
