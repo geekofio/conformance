@@ -321,7 +321,7 @@ fn without_credentials_no_test_is_run() {
         assert_eq!(code(&output), 2, "{output:?}");
         let out = text(&output.stdout);
         assert!(out.contains("not run   C1"), "{out}");
-        assert!(out.contains("10 without a credential"), "{out}");
+        assert!(out.contains("20 without a credential"), "{out}");
         assert!(out.contains("nothing was checked in: core"), "{out}");
     }
     assert!(server.seen().is_empty());

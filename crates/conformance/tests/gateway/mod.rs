@@ -4,8 +4,14 @@
 
 #![allow(dead_code)]
 
+mod broken;
 mod calls;
+mod faults;
+#[macro_use]
+pub mod harness;
+mod lists;
 mod people;
+mod requests;
 mod world;
 
 use std::convert::Infallible;
@@ -17,7 +23,7 @@ use hyper::{Request, Response, StatusCode};
 use serde_json::Value;
 
 use crate::common::server::Server;
-pub use world::Fault;
+pub use faults::{Change, Fault, Leak, Op, Part};
 use world::World;
 
 pub const LEASE_HOLDER_TOKEN: &str = "lease-holder-token-5d1e8a4c";
@@ -58,6 +64,11 @@ impl Gateway {
         self.world.lock().unwrap().requests.clone()
     }
 
+    /// The action of every `call` whose body the interface allows.
+    pub fn actions(&self) -> Vec<&'static str> {
+        self.world.lock().unwrap().actions.clone()
+    }
+
     /// How many approved calls the gateway has yet to run.
     pub fn approved(&self) -> usize {
         self.world.lock().unwrap().approved()
@@ -88,12 +99,18 @@ async fn serve(
         Ok(body) => body.to_bytes().to_vec(),
         Err(_) => Vec::new(),
     };
-    let (status, body) = world.lock().unwrap().answer(&arrived);
-    let body = match body {
-        Value::Null => String::new(),
-        body => body.to_string(),
+    let (status, body, echoed) = {
+        let mut world = world.lock().unwrap();
+        let (mut status, mut body) = world.answer(&arrived);
+        world.broken(&arrived, &mut status, &mut body);
+        let (body, echoed) = world.leak(&arrived, &mut body);
+        (status, body, echoed)
     };
     let mut response = Response::new(Full::new(Bytes::from(body)));
     *response.status_mut() = StatusCode::from_u16(status).unwrap();
+    if let Some(echoed) = echoed {
+        let echoed = echoed.parse().unwrap();
+        response.headers_mut().insert("x-echo", echoed);
+    }
     Ok(response)
 }

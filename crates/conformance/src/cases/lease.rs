@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::api::{self, Budget, fresh};
 use super::held;
+use super::requests;
 use super::setup::{Fixture, fixture};
 use crate::context::Context;
 use crate::model::{Stop, TestFuture};
@@ -83,19 +84,19 @@ pub(crate) fn c4<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         let fixture = fixture(context).await?;
         let instance = &fixture.instance;
         api::restore(context, instance).await?;
-        let held = held::create(context, &fixture).await?;
+        let held = held::create(context, &fixture.a, &fixture.expires_at).await?;
         let before = api::read_budget(context, &fixture.a.id).await?;
         let mut taken = false;
         let judged = approve_in_a_lapse(context, &fixture, &held, &before, &mut taken).await;
         let judged = api::restored(context, instance, judged).await;
         if taken {
             // The approved call now runs. Waiting for it keeps it out of the tests that follow.
-            let ended = held::wait_until_ended(context, &fixture, &held).await;
-            judged.and(ended)
+            let ended = held::ended(context, instance, &held).await;
+            judged.and(ended.map(drop))
         } else {
             // A refused approval permits nothing, with the lease current again as before.
             judged?;
-            held::expect_not_carried_out(context, &fixture, &held, &before).await
+            held::expect_not_carried_out(context, instance, &held, &before).await
         }
     })
 }
@@ -109,11 +110,11 @@ async fn approve_in_a_lapse(
     taken: &mut bool,
 ) -> Result<(), Stop> {
     api::lapse(context, &fixture.instance).await?;
-    let digest = api::show_request(context, &held.request_id).await?;
-    let approval = api::approve(context, &held.request_id, &digest).await?;
+    let digest = requests::show_request(context, &held.request_id).await?;
+    let approval = requests::decide(context, &held.request_id, "approve", &digest).await?;
     let refusals = [(403, "lease_lapsed"), (409, "not_pending")];
-    let decided = api::approval_taken(context, &approval, &refusals);
+    let decided = requests::decision_taken(context, &approval, &refusals);
     *taken = matches!(decided, Ok(true));
-    let watched = held::expect_not_carried_out(context, fixture, held, before).await;
+    let watched = held::expect_not_carried_out(context, &fixture.instance, held, before).await;
     watched.and(decided.map(drop))
 }

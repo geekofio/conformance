@@ -27,6 +27,8 @@ pub struct Context<'a> {
     pub(crate) record: Record,
     /// The core tests' shared setup, once a test of the run has made it.
     pub(crate) setup: &'a RefCell<Option<Result<Fixture, Stop>>>,
+    /// Every agent's token the run has had issued.
+    pub(crate) issued: &'a RefCell<Vec<Secret>>,
 }
 
 /// What a test has met so far, whatever it then does with it.

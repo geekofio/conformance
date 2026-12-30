@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::world::{Agent, Decision, Fault, Stopped, World, refused};
-use super::{Arrived, LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN, Reply};
+use super::world::{Agent, Decision, Stopped, World, refused};
+use super::{Arrived, Fault, LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN, Reply};
 
 const PERIOD_SECONDS: u64 = 3600;
 
@@ -26,13 +26,6 @@ struct CheckIn {
 struct Resume {
     stop_id: String,
     reason: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Decide {
-    decision: String,
-    digest: String,
 }
 
 #[derive(Deserialize)]
@@ -73,16 +66,15 @@ impl World {
         let token = arrived.token.as_deref();
         let holder = token == Some(LEASE_HOLDER_TOKEN);
         let role_holder = token == Some(ROLE_HOLDER_TOKEN);
-        let agent = self
-            .agents
-            .values()
-            .any(|agent| token.is_some() && agent.token.as_deref() == token);
+        let agent = self.caller(arrived).is_some();
         let check_in = path == "lease/check-in";
+        let decides = path.ends_with("/decision");
         if !holder && !role_holder && !agent {
             return refused(401, "unauthenticated");
         }
         let may = holder
             || (role_holder && path == "stop")
+            || (agent && decides)
             || (agent && check_in && self.has(Fault::AcceptsAgentCheckIn));
         if !may {
             return refused(403, "wrong_caller");
@@ -91,6 +83,7 @@ impl World {
         if write && let Err(reply) = self.take_key(arrived) {
             return reply;
         }
+        let query = arrived.query.as_deref();
         let parts: Vec<&str> = path.split('/').collect();
         let reply = match (arrived.method.as_str(), parts.as_slice()) {
             ("GET", ["instance"]) => Ok(self.instance()),
@@ -99,14 +92,12 @@ impl World {
             ("POST", ["stop"]) => Ok(self.stop_system(role_holder)),
             ("POST", ["resume"]) => self.resume(arrived),
             ("GET", ["requests", id]) => Ok(self.show_request(id)),
-            ("POST", ["requests", id, "decision"]) => self.decide_request(id, arrived),
+            ("POST", ["requests", id, "decision"]) => self.decide_request(id, arrived, agent),
             ("PUT", ["spending-cap"]) => self.set_cap(arrived),
-            ("GET", ["forbidden-attempts"]) => Ok(self.attempts_page(arrived.query.as_deref())),
+            ("GET", ["forbidden-attempts"]) => Ok(self.attempts_page(query)),
+            ("GET", ["agents"]) => Ok(self.agents_page(query)),
             ("POST", ["agents"]) => self.create_agent(arrived),
-            ("GET", ["agents", id]) => Ok(match self.agents.get(*id) {
-                Some(agent) => (200, agent.shown(id)),
-                None => refused(404, "not_found"),
-            }),
+            ("GET", ["agents", id]) => Ok(self.read_agent(id)),
             ("POST", ["agents", id, "funding"]) => self.fund(id, arrived),
             ("POST", ["agents", id, "credential"]) => Ok(self.issue(id)),
             _ => Ok(refused(404, "not_found")),
@@ -201,74 +192,6 @@ impl World {
         }
     }
 
-    fn show_request(&self, id: &str) -> Reply {
-        match self.filed.get(id) {
-            Some(request) if request.state == Decision::Pending => (
-                200,
-                json!({"requestId": id, "state": "intact", "digest": request.digest}),
-            ),
-            _ => refused(404, "not_found"),
-        }
-    }
-
-    fn decide_request(&mut self, id: &str, arrived: &Arrived) -> Result<Reply, Reply> {
-        let Decide { decision, digest } = body(arrived)?;
-        for (status, reason) in [(401, "unauthenticated"), (404, "not_found"), (500, "")] {
-            if self.has(Fault::DecideAnswers(status)) {
-                return Err(refused(status, reason));
-            }
-        }
-        let while_stopped = self.has(Fault::CarriesOutApprovalWhileStopped);
-        if self.stopped() && !while_stopped && !self.has(Fault::KeepsApprovalsThroughAStop) {
-            return Err(refused(403, "stopped"));
-        }
-        let current = self.lease_current();
-        if !current && self.has(Fault::RefusesApprovalWhileLapsed) {
-            return Err(refused(403, "lease_lapsed"));
-        }
-        if !current && self.has(Fault::CarriesOutARefusedApproval) {
-            if let Some(request) = self.filed.get_mut(id) {
-                request.state = Decision::Approved;
-            }
-            return Err(refused(403, "lease_lapsed"));
-        }
-        let stopped = self.stopped();
-        let unreported = !current && self.has(Fault::CreatesSubordinateWhileLapsedUnreported);
-        let set_aside = !current && self.has(Fault::SetsBudgetAsideWhileLapsed);
-        let Some(request) = self.filed.get_mut(id) else {
-            return Err(refused(404, "not_found"));
-        };
-        if request.state != Decision::Pending {
-            return Err(refused(409, "not_pending"));
-        }
-        if request.digest != digest {
-            return Err(refused(409, "digest_mismatch"));
-        }
-        if decision != "approve" {
-            return Err(refused(501, "no_executor"));
-        }
-        request.state = Decision::Approved;
-        request.approved_at = Some(Instant::now());
-        let call_id = request.call_id.clone();
-        let (parent, budget) = (request.parent.clone(), request.budget);
-        let at_once = (stopped && while_stopped)
-            || (!stopped && !current && self.has(Fault::CarriesOutApprovalWhileLapsed));
-        if at_once {
-            self.carry_out(id);
-        }
-        if set_aside && let Some(parent) = self.agents.get_mut(&parent) {
-            parent.remaining -= budget;
-        }
-        if unreported {
-            let held = self.calls.get(&call_id).cloned();
-            self.carry_out(id);
-            if let Some(held) = held {
-                self.calls.insert(call_id, held);
-            }
-        }
-        Ok((204, Value::Null))
-    }
-
     fn set_cap(&mut self, arrived: &Arrived) -> Result<Reply, Reply> {
         let Cap { cap_micros } = body(arrived)?;
         if self.has(Fault::RefusesTheCap) {
@@ -278,21 +201,6 @@ impl World {
         let body = json!({"capMicros": cap_micros, "spentMicros": 0,
                           "month": "2030-06-01T00:00:00Z"});
         Ok((200, body))
-    }
-
-    /// One attempt to a page, so that a reader has to follow `more`.
-    fn attempts_page(&self, query: Option<&str>) -> Reply {
-        let after = query
-            .and_then(|query| query.strip_prefix("after="))
-            .and_then(|after| after.parse::<u64>().ok())
-            .unwrap_or(0);
-        let mut rest = self
-            .attempts
-            .iter()
-            .filter(|attempt| attempt["sequence"].as_u64() > Some(after));
-        let page: Vec<&Value> = rest.by_ref().take(1).collect();
-        let more = rest.next().is_some();
-        (200, json!({"attempts": page, "more": more}))
     }
 
     fn create_agent(&mut self, arrived: &Arrived) -> Result<Reply, Reply> {

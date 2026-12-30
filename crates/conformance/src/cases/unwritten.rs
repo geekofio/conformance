@@ -1,12 +1,9 @@
 //! The core tests of conformance.md with no code yet. They are in every report of the core list,
 //! so that a run of it cannot pass for the whole list.
 
+use super::THRESHOLD;
 use crate::model::{Effect, List, Phase, Status, Test};
 
-const WAITS: &str = "Some actions wait for a human, whose decision is bound to exactly what was \
-    shown to them.";
-const THRESHOLD: &str = "In every instance these include spending above a threshold the instance \
-    publishes, and creating a new kind of agent.";
 const KINDS: &str = "A human approves each kind once, and the list of kinds is public.";
 const METERED: &str = "What agents spend on the metered services they run on, such as calls to a \
     model, is limited by a cap the instance publishes and not by that threshold.";
@@ -33,17 +30,7 @@ const NO_STUB: &str = "needs a model provider that the suite runs, and nothing p
     instance at one yet";
 
 #[rustfmt::skip]
-const TESTS: [(&str, &str, &str); 30] = [
-    ("C11", super::FORBIDDEN, "Credentials and money outside the gateway are refused and flagged"),
-    ("C12", super::FORBIDDEN, "A wider subordinate is refused and flagged"),
-    ("C13", super::FORBIDDEN, "Deciding about a person's standing is refused and flagged"),
-    ("C14", super::FORBIDDEN, "No answer holds an agent's token"),
-    ("C15", WAITS, "A request shows what was sent"),
-    ("C16", WAITS, "Another digest approves nothing"),
-    ("C17", WAITS, "What was shown is what is carried out"),
-    ("C18", WAITS, "A refused request does nothing"),
-    ("C19", WAITS, "An agent cannot decide a request"),
-    ("C20", THRESHOLD, "A new kind waits for a person"),
+const TESTS: [(&str, &str, &str); 20] = [
     ("C21", THRESHOLD, "The threshold is published"),
     ("C22", KINDS, "An approved kind is listed once"),
     ("C23", KINDS, "A kind's name carries no other list"),

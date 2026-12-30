@@ -9,8 +9,14 @@ use crate::client::{HttpClient, MAX_BODY_BYTES, MAX_BODY_CEILING};
 use crate::context::{Context, Record};
 use crate::credentials::Secret;
 use crate::model::{Effect, RequestLine, Stop};
+use crate::search::holds_any;
 
 const USER_AGENT_VALUE: &str = concat!("geekofio-conformance/", env!("CARGO_PKG_VERSION"));
+
+/// Every status openapi.yaml gives an answer.
+const STATUSES: [u16; 13] = [
+    200, 201, 202, 204, 400, 401, 403, 404, 409, 422, 501, 502, 503,
+];
 
 /// One request being built.
 pub struct Call<'c, 'a> {
@@ -24,6 +30,7 @@ pub struct Call<'c, 'a> {
     body_limit: usize,
     secret_fields: Vec<String>,
     no_secrets: bool,
+    must_not_hold: Vec<Secret>,
 }
 
 impl<'c, 'a> Call<'c, 'a> {
@@ -44,7 +51,14 @@ impl<'c, 'a> Call<'c, 'a> {
             body_limit: MAX_BODY_BYTES,
             secret_fields: Vec::new(),
             no_secrets: false,
+            must_not_hold: Vec::new(),
         }
+    }
+
+    /// Fails the test if the answer holds one of these, whatever else the answer says.
+    pub(crate) fn must_not_hold(mut self, secrets: &[Secret]) -> Self {
+        self.must_not_hold.extend_from_slice(secrets);
+        self
     }
 
     pub fn bearer(mut self, token: &Secret) -> Self {
@@ -153,11 +167,14 @@ impl<'c, 'a> Call<'c, 'a> {
             .send(request, &self.path, body, self.body_limit)
             .await
         {
-            Ok((status, body)) => {
+            Ok((status, headers, body)) => {
                 self.context
                     .log(&format!("{} {} -> {status}", line.method, line.path));
                 self.context
                     .log_body(&body, &self.secret_fields, self.no_secrets);
+                if holds_any(&headers, &body, &self.must_not_hold) {
+                    return Err(failed("the answer holds an agent's token"));
+                }
                 if says_not_built(&body) {
                     if stops {
                         return Err(failed("`stop` answered `no_executor`, which it never may"));
@@ -227,6 +244,27 @@ impl Response<'_> {
         } else {
             Err(self.fail(format!("expected status {status}, got {}", self.status)))
         }
+    }
+
+    /// An error if the interface gives no answer such a status, and otherwise like
+    /// `expect_status`.
+    pub(crate) fn expect_listed(&self, status: u16) -> Result<(), Stop> {
+        self.listed_status()?;
+        self.expect_status(status)
+    }
+
+    pub(crate) fn listed_status(&self) -> Result<(), Stop> {
+        if STATUSES.contains(&self.status) {
+            Ok(())
+        } else {
+            let status = self.status;
+            Err(self.error(format!("the interface gives no answer the status {status}")))
+        }
+    }
+
+    /// The test could not tell, because of this answer.
+    pub(crate) fn error(&self, reason: impl Into<String>) -> Stop {
+        self.record.note(Stop::errored(reason).at(&self.request))
     }
 
     pub(crate) fn body(&self) -> &[u8] {

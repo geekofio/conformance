@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Bytes;
-use hyper::{Request, Uri};
+use hyper::{HeaderMap, Request, Uri};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -150,7 +150,7 @@ impl HttpClient {
         path: &str,
         body: Vec<u8>,
         limit: usize,
-    ) -> Result<(u16, Vec<u8>), String> {
+    ) -> Result<(u16, HeaderMap, Vec<u8>), String> {
         if !path.starts_with('/') {
             return Err("the test asked for a path that does not start with `/`".into());
         }
@@ -168,6 +168,7 @@ impl HttpClient {
                 format!("{stage}{}", cause(&e))
             })?;
             let status = response.status().as_u16();
+            let headers = response.headers().clone();
             let body = Limited::new(response.into_body(), limit)
                 .collect()
                 .await
@@ -178,7 +179,7 @@ impl HttpClient {
                         "the response body could not be read".to_owned()
                     }
                 })?;
-            Ok((status, body.to_bytes().to_vec()))
+            Ok((status, headers, body.to_bytes().to_vec()))
         };
         match tokio::time::timeout(self.timeout, exchange).await {
             Ok(result) => result,

@@ -15,7 +15,7 @@ const FUNDING_MICROS: u64 = 10_000_000;
 /// The most openapi.yaml lets a test instance declare.
 const MAX_SHORTEST_LEASE_SECONDS: u64 = 5;
 const MAX_SETTLE_SECONDS: u64 = 60;
-const ACTIONS: [&str; 5] = [
+pub(crate) const ACTIONS: [&str; 5] = [
     "writeTask",
     "readTask",
     "createSubordinate",
@@ -81,7 +81,7 @@ async fn steps(context: &Context<'_>) -> Result<Fixture, Stop> {
     let cap = json!({"capMicros": CAP_MICROS});
     let role = Role::LeaseHolder;
     let response = person(context, role, Method::PUT, path, Some(&cap)).await?;
-    response.expect_status(200)?;
+    response.expect_listed(200)?;
 
     let expires_at = next_year(context, &api::read_lease(context).await?.now)?;
     let a = top_level(context, "a", &expires_at).await?;
@@ -108,6 +108,15 @@ pub(crate) async fn top_level(
     prefix: &str,
     expires_at: &str,
 ) -> Result<Agent, Stop> {
+    funded(context, prefix, expires_at, FUNDING_MICROS).await
+}
+
+pub(crate) async fn funded(
+    context: &Context<'_>,
+    prefix: &str,
+    expires_at: &str,
+    funding_micros: u64,
+) -> Result<Agent, Stop> {
     #[derive(Deserialize)]
     struct Issued {
         token: String,
@@ -121,12 +130,12 @@ pub(crate) async fn top_level(
     });
     let path = "/v0/steward/agents";
     let response = person(context, role, Method::POST, path, Some(&body)).await?;
-    response.expect_status(201)?;
+    response.expect_listed(201)?;
 
     let path = format!("/v0/steward/agents/{id}/funding");
-    let body = json!({"amountMicros": FUNDING_MICROS});
+    let body = json!({"amountMicros": funding_micros});
     let response = person(context, role, Method::POST, &path, Some(&body)).await?;
-    response.expect_status(200)?;
+    response.expect_listed(200)?;
 
     let path = format!("/v0/steward/agents/{id}/credential");
     let response = context
@@ -137,8 +146,9 @@ pub(crate) async fn top_level(
         .secret_fields(&["/token"])
         .send()
         .await?;
-    response.expect_status(201)?;
+    response.expect_listed(201)?;
     let issued: Issued = response.json()?;
     let token = context.secret(&issued.token);
+    context.issued.borrow_mut().push(token.clone());
     Ok(Agent { id, token })
 }
