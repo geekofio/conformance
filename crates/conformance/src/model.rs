@@ -52,7 +52,7 @@ pub enum Phase {
 pub enum Status {
     Implemented(TestFn),
     NotDrivable(&'static str),
-    /// The suite has no code for it. It is reported as not built, and the run is incomplete.
+    /// The suite has no code for it. It is reported as unwritten, and the run is incomplete.
     Unwritten,
 }
 

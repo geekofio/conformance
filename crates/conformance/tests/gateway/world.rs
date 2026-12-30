@@ -32,6 +32,10 @@ pub enum Fault {
     ReadsAVoidedProposalAsRetired,
     /// Conforming: an approved call runs a moment after the lease is current.
     RunsApprovedCallsLate,
+    /// `decide` answers this status and does nothing.
+    DecideAnswers(u16),
+    /// The subordinate of a held call reads with this status before it is created.
+    ReadsAHeldSubordinateAs(&'static str),
     /// The stop holds, and the answer says it could not be done.
     StopAnswersUnavailable,
     SetsBudgetAsideWhileLapsed,
@@ -231,6 +235,23 @@ impl World {
         {
             parent.remaining += request.budget;
         }
+    }
+
+    /// Lists the subordinate of a held call as an agent with no budget.
+    pub(super) fn show_held(&mut self, request_id: &str, status: &'static str) {
+        let Some(request) = self.filed.get(request_id) else {
+            return;
+        };
+        let agent = Agent {
+            kind: request.kind.clone(),
+            parent: Some(request.parent.clone()),
+            budget: 0,
+            remaining: 0,
+            expires_at: request.expires_at.clone(),
+            token: None,
+            status,
+        };
+        self.agents.insert(request.subordinate.clone(), agent);
     }
 
     /// How many approved calls have not run.

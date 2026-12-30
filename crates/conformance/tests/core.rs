@@ -46,7 +46,7 @@ fn outcomes(report: &Report) -> Vec<(&str, Outcome)> {
 }
 
 /// Every written test passes but those named, which all end as `outcome`. Those after them are
-/// reported as not built, or as not run if conformance.md marks them `[stub]`.
+/// reported as unwritten, or as not run if conformance.md marks them `[stub]`.
 fn assert_only(report: &Report, named: &[&str], outcome: Outcome) {
     let unwritten: Vec<String> = (11..=40).map(|n| format!("C{n}")).collect();
     let written = IDS.iter().map(|id| {
@@ -62,7 +62,7 @@ fn assert_only(report: &Report, named: &[&str], outcome: Outcome) {
         let ended = if stub {
             Outcome::NotRun
         } else {
-            Outcome::NotBuilt
+            Outcome::Unwritten
         };
         (id.as_str(), ended)
     });
@@ -188,8 +188,11 @@ async fn a_conforming_gateway_passes_all_ten_and_is_not_yet_judged_to_conform() 
     assert_eq!(count("POST", "/v0/steward/agents"), 2);
 
     let text = report.to_text();
-    assert!(text.contains("not built C11  "), "{text}");
-    assert!(text.contains("25 of 40 tests were not run or not built: 25 not built by the suite"));
+    assert!(text.contains("unwritten C11  "), "{text}");
+    assert!(text.contains("25 of 40 tests got no verdict: 25 not written by the suite"));
+    assert!(text.contains("0 not built, 5 not run, 25 not written by the suite\n"));
+    assert_eq!(report.summary[&List::Core].not_built, 0);
+    assert_eq!(report.summary[&List::Core].unwritten, 25);
     assert!(text.contains("not checked: 5 of 40 tests cannot be driven yet"));
     for (test, id) in report.tests.iter().zip(IDS) {
         assert!(text.contains(&format!("passed    {id}  {}", test.title)));
@@ -212,11 +215,29 @@ async fn what_the_core_leaves_open_fails_nothing() {
         &[Fault::ReservesWhileHeld, Fault::RefusesApprovalWhileLapsed],
         &[Fault::ReservesWhileHeld, Fault::KeepsApprovalsThroughAStop],
         &[Fault::ReadsAVoidedProposalAsRetired],
+        &[Fault::ReadsAHeldSubordinateAs("proposed")],
+        &[Fault::ReadsAHeldSubordinateAs("expired")],
         &[Fault::RunsApprovedCallsLate],
     ] {
         let gateway = Gateway::start(faults);
         let report = run_core(&gateway, &[], None).await;
         assert_only(&report, &[], Outcome::Passed);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_the_interface_does_not_give_passes_nothing() {
+    for fault in [
+        Fault::DecideAnswers(500),
+        Fault::DecideAnswers(404),
+        Fault::DecideAnswers(401),
+        Fault::ReadsAHeldSubordinateAs("suspended"),
+    ] {
+        let gateway = Gateway::start(&[fault]);
+        let report = run_core(&gateway, &[], None).await;
+        assert_only(&report, &["C4", "C6"], Outcome::Errored);
+        assert_eq!(report.exit_code(), 2);
+        assert_eq!(gateway.lease_state(), "current");
     }
 }
 
@@ -247,7 +268,7 @@ async fn a_failed_c4_still_waits_for_the_call_it_approved() {
 async fn an_unwritten_test_run_alone_is_not_judged() {
     let gateway = Gateway::start(&[]);
     let report = run_core(&gateway, &["C11"], None).await;
-    assert_eq!(outcomes(&report), [("C11", Outcome::NotBuilt)]);
+    assert_eq!(outcomes(&report), [("C11", Outcome::Unwritten)]);
     assert_eq!(report.exit_code(), 2);
     assert!(gateway.requests().is_empty());
 }

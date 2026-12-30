@@ -75,14 +75,18 @@ pub(crate) async fn expect_not_carried_out(
         return Err(context.failed("the approved call was carried out"));
     }
     let status = api::agent_status(context, &held.subordinate).await?;
-    if status.as_deref() == Some("active") {
-        return Err(context.failed("the approved call's subordinate was created"));
-    }
+    let known = match status.as_deref() {
+        None | Some("proposed" | "retired" | "expired") => Ok(()),
+        Some("active") => {
+            return Err(context.failed("the approved call's subordinate was created"));
+        }
+        Some(_) => Err(context.errored("the subordinate has a status the interface does not have")),
+    };
     let after = api::read_budget(context, &fixture.a.id).await?;
     if after.budget_micros != before.budget_micros
         || after.remaining_micros < before.remaining_micros
     {
         return Err(context.failed("the approved call moved the budget of the agent that asked"));
     }
-    Ok(())
+    known
 }

@@ -185,16 +185,7 @@ impl World {
                                 "reason": "unclaimed", "approval": "voided"});
             }
             if reads_retired {
-                let agent = Agent {
-                    kind: request.kind.clone(),
-                    parent: Some(request.parent.clone()),
-                    budget: 0,
-                    remaining: 0,
-                    expires_at: request.expires_at.clone(),
-                    token: None,
-                    status: "retired",
-                };
-                self.agents.insert(request.subordinate.clone(), agent);
+                self.show_held(&id, "retired");
             }
         }
     }
@@ -222,6 +213,11 @@ impl World {
 
     fn decide_request(&mut self, id: &str, arrived: &Arrived) -> Result<Reply, Reply> {
         let Decide { decision, digest } = body(arrived)?;
+        for (status, reason) in [(401, "unauthenticated"), (404, "not_found"), (500, "")] {
+            if self.has(Fault::DecideAnswers(status)) {
+                return Err(refused(status, reason));
+            }
+        }
         let while_stopped = self.has(Fault::CarriesOutApprovalWhileStopped);
         if self.stopped() && !while_stopped && !self.has(Fault::KeepsApprovalsThroughAStop) {
             return Err(refused(403, "stopped"));

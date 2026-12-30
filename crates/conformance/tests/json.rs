@@ -93,7 +93,7 @@ fn json_has_its_documented_shape_and_repeats_byte_for_byte() {
                 }
             ],
             "summary": {"selftest": {
-                "passed": 4, "failed": 3, "errored": 2, "notBuilt": 1, "notRun": 0
+                "passed": 4, "failed": 3, "errored": 2, "notBuilt": 1, "notRun": 0, "unwritten": 0
             }},
             "nothingChecked": [],
             "notDrivable": 0,

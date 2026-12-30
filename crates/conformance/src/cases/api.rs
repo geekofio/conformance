@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::call::Response;
+use crate::call::{Response, object};
 use crate::context::Context;
 use crate::credentials::{Role, Secret};
 use crate::model::Stop;
@@ -285,6 +285,30 @@ pub(crate) async fn approve<'c>(
     let body = json!({"decision": "approve", "digest": digest});
     let role = Role::LeaseHolder;
     person(context, role, Method::POST, &path, Some(&body)).await
+}
+
+/// Whether `decide` took the approval. A refusal is one of `refusals`, as a status and a reason.
+/// Any other answer says neither.
+pub(crate) fn approval_taken(
+    context: &Context<'_>,
+    response: &Response<'_>,
+    refusals: &[(u16, &str)],
+) -> Result<bool, Stop> {
+    if response.status == 204 {
+        return Ok(true);
+    }
+    let refused = object::<Said>(response.body()).is_some_and(|said| {
+        let reason = said.reason.as_deref().unwrap_or_default();
+        said.outcome == "refused" && refusals.contains(&(response.status, reason))
+    });
+    if refused {
+        Ok(false)
+    } else {
+        let status = response.status;
+        Err(context.errored(format!(
+            "`decide` answered {status}, which neither takes the approval nor refuses it"
+        )))
+    }
 }
 
 /// The agent's status, or `None` if there is no such agent.

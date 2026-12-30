@@ -224,6 +224,11 @@ impl World {
                     parent.remaining -= budget_micros;
                     request.reserved = true;
                 }
+                for status in ["proposed", "expired", "suspended"] {
+                    if self.has(Fault::ReadsAHeldSubordinateAs(status)) {
+                        self.show_held(&request_id, status);
+                    }
+                }
                 if self.has(Fault::CreatesNewKindsAtOnce) {
                     self.carry_out(&request_id);
                     return done(call_id, action, json!({}));

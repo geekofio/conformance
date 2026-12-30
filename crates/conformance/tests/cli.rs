@@ -58,7 +58,7 @@ fn one_failure_exits_1_and_says_which_request() {
     assert!(out.contains("FAILED    selftest-dropped-failure"), "{out}");
     assert!(out.contains("ERRORED   selftest-dropped-error"), "{out}");
     assert!(
-        out.contains("incomplete: 1 of 10 tests were not run or not built: 1 not built"),
+        out.contains("incomplete: 1 of 10 tests got no verdict: 1 not built"),
         "{out}"
     );
     assert!(
@@ -89,7 +89,7 @@ fn unreachable_exits_2_as_errored() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         report["summary"]["selftest"],
-        json!({"passed": 0, "failed": 0, "errored": 6, "notBuilt": 0, "notRun": 4})
+        json!({"passed": 0, "failed": 0, "errored": 6, "notBuilt": 0, "notRun": 4, "unwritten": 0})
     );
     assert_eq!(report["nothingChecked"], json!(["selftest"]));
     assert_eq!(

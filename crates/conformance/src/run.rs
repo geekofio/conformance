@@ -93,10 +93,10 @@ impl Verdict {
 
     fn unwritten() -> Self {
         Verdict {
-            outcome: Outcome::NotBuilt,
+            outcome: Outcome::Unwritten,
             reason: Some("the suite does not have this test yet".to_owned()),
             request: None,
-            gap: Some(Gap::Unwritten),
+            gap: None,
         }
     }
 

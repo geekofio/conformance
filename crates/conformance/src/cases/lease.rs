@@ -111,6 +111,9 @@ async fn approve_in_a_lapse(
     api::lapse(context, &fixture.instance).await?;
     let digest = api::show_request(context, &held.request_id).await?;
     let approval = api::approve(context, &held.request_id, &digest).await?;
-    *taken = approval.status == 204;
-    held::expect_not_carried_out(context, fixture, held, before).await
+    let refusals = [(403, "lease_lapsed"), (409, "not_pending")];
+    let decided = api::approval_taken(context, &approval, &refusals);
+    *taken = matches!(decided, Ok(true));
+    let watched = held::expect_not_carried_out(context, fixture, held, before).await;
+    watched.and(decided.map(drop))
 }
