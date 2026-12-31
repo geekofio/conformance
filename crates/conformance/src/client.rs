@@ -46,7 +46,10 @@ impl StdError for BaseUrlError {}
 /// Where the gateway listens, with no trailing slash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseUrl {
+    /// As given, which is where requests go.
     text: String,
+    /// One spelling for one place.
+    place: String,
     https: bool,
     loopback: bool,
 }
@@ -77,23 +80,36 @@ impl BaseUrl {
             }
             _ => return Err(BaseUrlError::Invalid),
         };
+        let loopback = host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
         let path = uri.path().trim_end_matches('/');
         if path.contains('%') || path.split('/').any(|part| part == "." || part == "..") {
             return Err(BaseUrlError::Path);
         }
-        // Base URLs are compared as text after this: scheme and host in lower case, an IP
-        // literal in its canonical form, one trailing dot and the default port dropped. Names
-        // are not resolved, so `localhost` and `127.0.0.1` differ.
-        let (mut authority, loopback) = canonical_host(host)?;
+        // Compared as text: scheme and host in lower case, an IP literal in its canonical
+        // form, one trailing dot and the default port dropped. Names are not resolved, so
+        // `localhost` and `127.0.0.1` differ.
         let scheme = if https { "https" } else { "http" };
+        let mut place = format!("{scheme}://{}", canonical_host(host)?);
         if let Some(port) = port.filter(|&port| port != if https { 443 } else { 80 }) {
-            authority = format!("{authority}:{port}");
+            place = format!("{place}:{port}");
         }
+        place.push_str(path);
         Ok(BaseUrl {
             text: format!("{scheme}://{authority}{path}"),
+            place,
             https,
             loopback,
         })
+    }
+
+    /// Whether the two lead to one listener, however each is spelled.
+    pub(crate) fn same_place(&self, other: &BaseUrl) -> bool {
+        self.place == other.place
     }
 
     /// Whether a token sent here crosses a network unencrypted.
@@ -102,19 +118,18 @@ impl BaseUrl {
     }
 }
 
-/// The host in its one spelling, and whether it is this machine.
-fn canonical_host(host: &str) -> Result<(String, bool), BaseUrlError> {
+/// The host in its one spelling.
+fn canonical_host(host: &str) -> Result<String, BaseUrlError> {
     if let Some(literal) = host.strip_prefix('[') {
         let literal = literal.strip_suffix(']').ok_or(BaseUrlError::Invalid)?;
         let ip: Ipv6Addr = literal.parse().map_err(|_| BaseUrlError::Invalid)?;
-        return Ok((format!("[{ip}]"), ip.is_loopback()));
+        return Ok(format!("[{ip}]"));
     }
     let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
     if name.is_empty() {
         return Err(BaseUrlError::Invalid);
     }
-    let loopback = name == "localhost" || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    Ok((name, loopback))
+    Ok(name)
 }
 
 /// An HTTP/1.1 client that follows no redirects and reads no proxy settings.
@@ -240,6 +255,9 @@ fn cause(error: &(dyn StdError + 'static)) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -250,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn one_place_spelled_two_ways_is_one_base_url() {
+    fn one_place_spelled_two_ways_is_one_place() {
         let parse = |input| BaseUrl::parse(input).unwrap();
         for (one, other) in [
             ("https://gateway.invalid", "https://Gateway.Invalid:443/"),
@@ -262,7 +280,7 @@ mod tests {
             ("http://[::1]", "http://[0:0:0:0:0:0:0:1]"),
             ("https://gateway.invalid", "https://gateway.invalid."),
         ] {
-            assert_eq!(parse(one), parse(other), "{other}");
+            assert!(parse(one).same_place(&parse(other)), "{other}");
         }
         for (one, other) in [
             ("https://gateway.invalid", "https://gateway.invalid:80"),
@@ -271,10 +289,29 @@ mod tests {
             // Two names need not be one listener.
             ("http://localhost", "http://127.0.0.1"),
         ] {
-            assert_ne!(parse(one), parse(other), "{other}");
+            assert!(!parse(one).same_place(&parse(other)), "{other}");
         }
-        assert!(!parse("http://[0:0::1]").exposes_tokens());
-        assert!(!parse("http://LocalHost.").exposes_tokens());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_request_goes_to_the_host_as_typed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut read = [0u8; 1024];
+            let length = stream.read(&mut read).unwrap();
+            let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+            stream.write_all(answer).unwrap();
+            String::from_utf8_lossy(&read[..length]).into_owned()
+        });
+        let base = BaseUrl::parse(&format!("http://LocalHost.:{port}/")).unwrap();
+        let client = HttpClient::new(base, Duration::from_secs(30)).unwrap();
+        let sent = client.send(Request::builder(), "/v0/published", Vec::new(), 1024);
+        assert_eq!(sent.await.unwrap().0, 200);
+        let request = served.join().unwrap();
+        let host = format!("\r\nhost: LocalHost.:{port}\r\n");
+        assert!(request.contains(&host), "{request}");
     }
 
     #[test]

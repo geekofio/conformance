@@ -196,7 +196,7 @@ impl Run<'_> {
                 return Verdict::not_run(Gap::NotDrivable, why.to_owned());
             }
             Status::Implemented(body) => body,
-            Status::TwoUrls(_) if self.config.agents == self.config.people => {
+            Status::TwoUrls(_) if self.config.agents.same_place(&self.config.people) => {
                 return Verdict::not_run(Gap::NotDrivable, ONE_URL.to_owned());
             }
             Status::TwoUrls(body) => body,
