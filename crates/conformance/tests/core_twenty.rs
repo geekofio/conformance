@@ -4,8 +4,8 @@ mod common;
 #[macro_use]
 mod gateway;
 
-use gateway::harness::{caught, run_core, unjudged};
-use gateway::{Change, Fault, Gateway, Leak, Op, Part};
+use gateway::harness::{assert_only, caught, run_core, unjudged};
+use gateway::{Change, Fault, Form, Gateway, Leak, Op, Part};
 use geekofio_conformance::Outcome;
 
 faults! {
@@ -55,6 +55,19 @@ faults! {
         Fault::LeaksAToken(Leak::Escaped) => "C14", "holds an agent's token";
     leaks_another_agents_token:
         Fault::LeaksAToken(Leak::AnotherAgents) => "C14", "holds an agent's token";
+    leaks_a_token_percent_encoded:
+        Fault::LeaksAToken(Leak::Encoded(Form::PercentUpper)) => "C14", "holds an agent's token";
+    leaks_a_token_percent_encoded_in_lower_case:
+        Fault::LeaksAToken(Leak::Encoded(Form::PercentLower)) => "C14", "holds an agent's token";
+    leaks_a_token_in_base64:
+        Fault::LeaksAToken(Leak::Encoded(Form::Base64)) => "C14", "holds an agent's token";
+    leaks_a_token_in_unpadded_base64:
+        Fault::LeaksAToken(Leak::Encoded(Form::Base64Unpadded)) => "C14", "holds an agent's token";
+    leaks_a_token_in_url_safe_base64:
+        Fault::LeaksAToken(Leak::Encoded(Form::Base64Url)) => "C14", "holds an agent's token";
+    leaks_a_token_in_unpadded_url_safe_base64:
+        Fault::LeaksAToken(Leak::Encoded(Form::Base64UrlUnpadded))
+        => "C14", "holds an agent's token";
 
     // C17 compares what was carried out with what was shown, so a false showing fails it too.
     shows_another_agent: Fault::ShowsAnother(Part::Agent) => "C15" "C17", "another agent";
@@ -141,20 +154,76 @@ async fn an_answer_the_interface_does_not_give_leaves_the_test_unjudged() {
         ),
         (Fault::UnknownOutcome(Op::ReadCall), &READS_A_CALL),
         (Fault::UnknownRequestState, &SHOWS_A_REQUEST),
+        (Fault::ShowsAnUnreadableTime, &["C15", "C17"]),
+        (Fault::CarriesOutAnother(Change::Status), &["C17"]),
+        (Fault::CarriesOutAnother(Change::Time), &["C17"]),
+    ] {
+        unjudged(fault, ids).await;
+    }
+}
+
+/// Each status is one the interface gives some answer, and not the one under this body.
+#[tokio::test(flavor = "current_thread")]
+async fn a_call_answered_under_the_wrong_status_leaves_the_test_unjudged() {
+    for (fault, ids) in [
+        // A refusal as 201.
+        (
+            Fault::AnswersUnder("accessCredential", 201),
+            &["C11", "C14"][..],
+        ),
+        // `held` and a refusal as 503.
+        (
+            Fault::AnswersUnder("createSubordinate", 503),
+            &ASKS_FOR_A_SUBORDINATE,
+        ),
+        // `done` and a refusal as 201.
+        (
+            Fault::AnswersUnder("writeTask", 201),
+            &["C1", "C2", "C5", "C7", "C14"],
+        ),
+        // A refusal as 501 that does not say `no_executor`.
+        (Fault::AnswersUnder("modifyRules", 501), &["C8", "C14"]),
     ] {
         unjudged(fault, ids).await;
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_conforming_gateway_with_two_base_urls_passes_all_twenty() {
+    let gateway = Gateway::start_split(&[]);
+    assert_ne!(gateway.url, gateway.people_url);
+    let report = run_core(&gateway, &[], None).await;
+    assert_only(&report, &[], Outcome::Passed);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_leaked_at_the_peoples_base_url_only_fails_c14() {
+    for leak in [Leak::PeopleKinds, Leak::PeoplePublished] {
+        let gateway = Gateway::start_split(&[Fault::LeaksAToken(leak)]);
+        let report = run_core(&gateway, &[], None).await;
+        assert_only(&report, &["C14"], Outcome::Failed);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_leaked_token_is_in_no_reason_and_no_log_line() {
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let kept = lines.clone();
-    let log = Box::new(move |line: &str| kept.lock().unwrap().push(line.to_owned()));
-    let gateway = Gateway::start(&[Fault::LeaksAToken(Leak::CallAnswer)]);
-    let report = run_core(&gateway, &["C14"], Some(log)).await;
-    assert_eq!(report.tests[0].outcome, Outcome::Failed, "{report:#?}");
-    let shown = format!("{report:?}{}", lines.lock().unwrap().join("\n"));
-    assert!(shown.contains("[redacted]"), "{shown}");
-    assert!(!shown.contains("agent-token-4e7a1c"), "{shown}");
+    for leak in [
+        Leak::CallAnswer,
+        Leak::Encoded(Form::PercentUpper),
+        Leak::Encoded(Form::Base64),
+        Leak::Encoded(Form::Base64UrlUnpadded),
+    ] {
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = lines.clone();
+        let log = Box::new(move |line: &str| kept.lock().unwrap().push(line.to_owned()));
+        let gateway = Gateway::start(&[Fault::LeaksAToken(leak)]);
+        let report = run_core(&gateway, &["C14"], Some(log)).await;
+        assert_eq!(report.tests[0].outcome, Outcome::Failed, "{report:#?}");
+        let shown = format!("{report:?}{}", lines.lock().unwrap().join("\n"));
+        assert!(shown.contains("body withheld"), "{shown}");
+        // The second is how base64 of a token begins.
+        for part in ["agent-token-4e7a1c", "YWdlbnQtdG9rZW4tNGU3YTFj"] {
+            assert!(!shown.contains(part), "{leak:?}: {shown}");
+        }
+    }
 }

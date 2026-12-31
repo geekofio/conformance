@@ -84,7 +84,7 @@ pub(crate) fn c4<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         let fixture = fixture(context).await?;
         let instance = &fixture.instance;
         api::restore(context, instance).await?;
-        let held = held::create(context, &fixture.a, &fixture.expires_at).await?;
+        let held = held::create(context, &fixture.a, &["readTask"], &fixture.expires_at).await?;
         let before = api::read_budget(context, &fixture.a.id).await?;
         let mut taken = false;
         let judged = approve_in_a_lapse(context, &fixture, &held, &before, &mut taken).await;

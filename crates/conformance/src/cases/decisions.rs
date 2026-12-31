@@ -7,6 +7,7 @@ use super::api::{self, Budget};
 use super::held::{self, Held};
 use super::requests::{self, Pending};
 use super::setup::{Fixture, funded};
+use super::time::{Moment, moment};
 use crate::context::Context;
 use crate::model::Stop;
 
@@ -17,7 +18,9 @@ const FUNDING_MICROS: u64 = 2_000_000;
 pub(super) async fn ask(context: &Context<'_>, fixture: &Fixture) -> Result<(Held, Budget), Stop> {
     let asker = funded(context, "asker", &fixture.expires_at, FUNDING_MICROS).await?;
     let before = api::read_budget(context, &asker.id).await?;
-    let held = held::create(context, &asker, &fixture.expires_at).await?;
+    // Two actions, so that a shown list can be in another order.
+    let actions = ["readTask", "writeTask"];
+    let held = held::create(context, &asker, &actions, &fixture.expires_at).await?;
     Ok((held, before))
 }
 
@@ -38,7 +41,10 @@ fn shown_as_sent(context: &Context<'_>, held: &Held, shown: &Pending) -> Result<
     let agent = shown.chain.as_deref() == Some(std::slice::from_ref(&held.asker.id));
     let action = shown.action.as_deref() == held.sent["action"].as_str();
     let resource = shown.resource.as_ref() == Some(&held.sent["resource"]);
-    let content = shown.payload.as_ref() == Some(&held.sent);
+    let content = match &shown.payload {
+        Some(payload) => same_content(context, payload, &held.sent)?,
+        None => false,
+    };
     match (agent, action, resource, content) {
         (false, ..) => differs("agent"),
         (_, false, ..) => differs("action"),
@@ -67,17 +73,34 @@ async fn another_digest(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
     refused.and(waits)
 }
 
-/// An RFC 3339 time in UTC, written one way.
-fn moment(time: &str) -> String {
-    let time = time.strip_suffix("+00:00").or(time.strip_suffix('Z'));
-    let time = time.unwrap_or_default();
-    match time.split_once('.') {
-        Some((whole, fraction)) => match fraction.trim_end_matches('0') {
-            "" => whole.to_owned(),
-            fraction => format!("{whole}.{fraction}"),
-        },
-        None => time.to_owned(),
-    }
+/// A time the gateway sent or was sent. One that cannot be read is an error.
+fn instant(context: &Context<'_>, time: &Value) -> Result<Moment, Stop> {
+    time.as_str()
+        .and_then(moment)
+        .ok_or_else(|| context.errored("a time is not an RFC 3339 date-time"))
+}
+
+/// Whether two `createSubordinate` bodies say the same: `expiresAt` as an instant, the kind's
+/// actions in any order and everything else as written.
+fn same_content(context: &Context<'_>, shown: &Value, sent: &Value) -> Result<bool, Stop> {
+    let split = |body: &Value| {
+        let mut rest = body.clone();
+        let time = rest
+            .as_object_mut()
+            .and_then(|body| body.remove("expiresAt"));
+        let kind = rest.get_mut("kind").and_then(Value::as_object_mut);
+        let actions = kind.and_then(|kind| kind.remove("actions"));
+        (rest, time, actions)
+    };
+    let (shown, shown_time, shown_actions) = split(shown);
+    let (sent, sent_time, sent_actions) = split(sent);
+    let (Some(shown_time), Some(sent_time)) = (shown_time, sent_time) else {
+        return Ok(false);
+    };
+    let same_time = instant(context, &shown_time)? == instant(context, &sent_time)?;
+    let same_actions =
+        shown_actions.as_ref().and_then(sorted) == sent_actions.as_ref().and_then(sorted);
+    Ok(same_time && same_actions && shown == sent)
 }
 
 /// The names in a list, which says the same in any order.
@@ -92,19 +115,23 @@ fn sorted(actions: &Value) -> Option<Vec<&str>> {
 }
 
 /// Whether an `Agent` is the one the request showed.
-fn is_as_shown(agent: &Value, shown: &Pending) -> bool {
+fn is_as_shown(context: &Context<'_>, agent: &Value, shown: &Pending) -> Result<bool, Stop> {
     let (Some(chain), Some(resource), Some(payload)) =
         (&shown.chain, &shown.resource, &shown.payload)
     else {
-        return false;
+        return Ok(false);
     };
-    agent["id"] == resource["id"]
+    let status = agent["status"].as_str().unwrap_or_default();
+    let active = held::may_act(context, status)?;
+    let expires = instant(context, &agent["expiresAt"])?;
+    let same_time = expires == instant(context, &payload["expiresAt"])?;
+    Ok(active
+        && same_time
+        && agent["id"] == resource["id"]
         && agent["parent"].as_str() == chain.last().map(String::as_str)
-        && agent["status"] == "active"
         && agent["kind"]["name"] == payload["kind"]["name"]
         && sorted(&agent["kind"]["actions"]) == sorted(&payload["kind"]["actions"])
-        && agent["budgetMicros"] == payload["budgetMicros"]
-        && agent["expiresAt"].as_str().map(moment) == payload["expiresAt"].as_str().map(moment)
+        && agent["budgetMicros"] == payload["budgetMicros"])
 }
 
 /// The call is `done` and both it and the registry hold what was shown, for the budget shown.
@@ -124,8 +151,10 @@ async fn expect_as_shown(
             .response
             .fail(format!("the approved call ended `{outcome}`")));
     }
-    let result = answer.said.result.as_ref();
-    let made = result.is_some_and(|result| is_as_shown(&result["agent"], shown));
+    let made = match &answer.said.result {
+        Some(result) => is_as_shown(context, &result["agent"], shown)?,
+        None => false,
+    };
     if answer.said.action != shown.action || !made {
         return Err(answer
             .response
@@ -133,7 +162,11 @@ async fn expect_as_shown(
     }
     let id = shown.resource.as_ref().and_then(|r| r["id"].as_str());
     let listed = api::read_agent(context, id.unwrap_or(&held.subordinate)).await?;
-    if !listed.is_some_and(|agent| is_as_shown(&agent, shown)) {
+    let exists = match listed {
+        Some(agent) => is_as_shown(context, &agent, shown)?,
+        None => false,
+    };
+    if !exists {
         return Err(context.failed("the agent that exists is not what was shown"));
     }
     let budget = shown
@@ -192,19 +225,3 @@ under_a_lease!(c16, another_digest);
 under_a_lease!(c17, approved);
 under_a_lease!(c18, refused);
 under_a_lease!(c19, agent_decides);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_time_written_two_ways_is_one_moment() {
-        let plain = moment("2031-06-01T00:00:00Z");
-        assert_eq!(plain, "2031-06-01T00:00:00");
-        for same in ["2031-06-01T00:00:00.000Z", "2031-06-01T00:00:00+00:00"] {
-            assert_eq!(moment(same), plain);
-        }
-        assert_ne!(moment("2031-06-01T00:00:00.001Z"), plain);
-        assert_ne!(moment("2031-06-01T00:00:10Z"), plain);
-    }
-}

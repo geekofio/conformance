@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Arrived, Change, Fault, Reply};
+use super::{Arrived, Change, Fault, Reply, Side};
 
 pub(super) struct Agent {
     pub(super) kind: Value,
@@ -249,13 +249,15 @@ impl World {
         match change {
             Some(Change::Id) => subordinate.push_str("-other"),
             Some(Change::Parent) => agent.parent = Some("somebody".to_owned()),
-            Some(Change::Kind) => agent.kind["actions"] = json!(["readTask", "writeTask"]),
+            Some(Change::Kind) => agent.kind["actions"] = json!(["readTask"]),
             Some(Change::Budget) => {
                 charged += 1;
                 agent.budget += 1;
                 agent.remaining += 1;
             }
             Some(Change::Charge) => charged += 1,
+            Some(Change::Status) => agent.status = "suspended",
+            Some(Change::Time) => agent.expires_at = "tomorrow".to_owned(),
             _ => {}
         }
         let mut shown = agent.shown(&subordinate);
@@ -317,6 +319,13 @@ impl World {
             .push((arrived.method.clone(), arrived.path.clone()));
         self.run_approved();
         self.run_late();
+        let calls = arrived.path.starts_with("/v0/calls");
+        let steward = arrived.path.starts_with("/v0/steward");
+        match arrived.side {
+            Some(Side::Agents) if steward => return refused(404, "not_found"),
+            Some(Side::People) if calls => return refused(404, "not_found"),
+            _ => {}
+        }
         if arrived.path == "/v0/published" {
             let test_instance = !self.has(Fault::NotATestInstance);
             return (
@@ -330,7 +339,7 @@ impl World {
         }
         if arrived.path == "/v0/kinds" {
             self.kinds_page(arrived.query.as_deref())
-        } else if arrived.path.starts_with("/v0/calls") {
+        } else if calls {
             self.agent_side(arrived)
         } else {
             self.people_side(arrived)

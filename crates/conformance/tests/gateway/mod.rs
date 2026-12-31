@@ -23,7 +23,7 @@ use hyper::{Request, Response, StatusCode};
 use serde_json::Value;
 
 use crate::common::server::Server;
-pub use faults::{Change, Fault, Leak, Op, Part};
+pub use faults::{Change, Fault, Form, Leak, Op, Part};
 use world::World;
 
 pub const LEASE_HOLDER_TOKEN: &str = "lease-holder-token-5d1e8a4c";
@@ -39,23 +39,49 @@ struct Arrived {
     token: Option<String>,
     key: Option<String>,
     body: Vec<u8>,
+    /// Which of two base URLs it came to. `None` if the gateway has one.
+    side: Option<Side>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Agents,
+    People,
 }
 
 pub struct Gateway {
+    /// The agents' base URL.
     pub url: String,
+    /// The same as `url` unless the gateway was started with two.
+    pub people_url: String,
     world: Arc<Mutex<World>>,
-    _server: Server,
+    _servers: Vec<Server>,
 }
 
 impl Gateway {
     pub fn start(faults: &[Fault]) -> Self {
+        Self::listen(faults, &[None])
+    }
+
+    /// With an agents' base URL and a people's, each serving only its own paths.
+    pub fn start_split(faults: &[Fault]) -> Self {
+        Self::listen(faults, &[Some(Side::Agents), Some(Side::People)])
+    }
+
+    fn listen(faults: &[Fault], sides: &[Option<Side>]) -> Self {
         let world = Arc::new(Mutex::new(World::new(faults)));
-        let served = world.clone();
-        let server = Server::start(move |request| serve(request, served.clone()));
+        let servers: Vec<Server> = sides
+            .iter()
+            .map(|&side| {
+                let served = world.clone();
+                Server::start(move |request| serve(request, served.clone(), side))
+            })
+            .collect();
         Gateway {
-            url: server.url.clone(),
+            url: servers[0].url.clone(),
+            people_url: servers[servers.len() - 1].url.clone(),
             world,
-            _server: server,
+            _servers: servers,
         }
     }
 
@@ -82,6 +108,7 @@ impl Gateway {
 async fn serve(
     request: Request<Incoming>,
     world: Arc<Mutex<World>>,
+    side: Option<Side>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let header = |name: &str| {
         let value = request.headers().get(name)?.to_str().ok()?;
@@ -94,6 +121,7 @@ async fn serve(
         token: header("authorization").and_then(|v| v.strip_prefix("Bearer ").map(str::to_owned)),
         key: header("idempotency-key"),
         body: Vec::new(),
+        side,
     };
     arrived.body = match request.into_body().collect().await {
         Ok(body) => body.to_bytes().to_vec(),

@@ -247,7 +247,8 @@ impl World {
     }
 
     fn issue(&mut self, id: &str) -> Reply {
-        let token = self.next("agent-token-4e7a1c");
+        // Characters that percent-encoding and both base64 alphabets write differently.
+        let token = self.next("agent-token-4e7a1c~??~?>");
         let Some(agent) = self.agents.get_mut(id) else {
             return refused(404, "not_found");
         };

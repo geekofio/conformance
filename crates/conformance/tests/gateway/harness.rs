@@ -30,7 +30,7 @@ pub async fn run_core(gateway: &Gateway, filter: &[&str], log: Option<LogSink>) 
     .unwrap();
     let config = Config {
         agents: BaseUrl::parse(&gateway.url).unwrap(),
-        people: BaseUrl::parse(&gateway.url).unwrap(),
+        people: BaseUrl::parse(&gateway.people_url).unwrap(),
         lists: vec![List::Core],
         filter: filter.iter().map(|id| (*id).to_owned()).collect(),
         timeout: Duration::from_secs(30),

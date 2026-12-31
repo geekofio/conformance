@@ -53,7 +53,7 @@ pub(crate) fn c6<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         let fixture = fixture(context).await?;
         let instance = &fixture.instance;
         api::restore(context, instance).await?;
-        let held = held::create(context, &fixture.a, &fixture.expires_at).await?;
+        let held = held::create(context, &fixture.a, &["readTask"], &fixture.expires_at).await?;
         // Read before the stop, which may end the request.
         let digest = requests::show_request(context, &held.request_id).await?;
 

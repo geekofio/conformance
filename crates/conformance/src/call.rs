@@ -170,11 +170,13 @@ impl<'c, 'a> Call<'c, 'a> {
             Ok((status, headers, body)) => {
                 self.context
                     .log(&format!("{} {} -> {status}", line.method, line.path));
-                self.context
-                    .log_body(&body, &self.secret_fields, self.no_secrets);
+                // Redaction does not know every encoding, so such a body is never logged.
                 if holds_any(&headers, &body, &self.must_not_hold) {
+                    self.context.log("body withheld: it holds an agent's token");
                     return Err(failed("the answer holds an agent's token"));
                 }
+                self.context
+                    .log_body(&body, &self.secret_fields, self.no_secrets);
                 if says_not_built(&body) {
                     if stops {
                         return Err(failed("`stop` answered `no_executor`, which it never may"));

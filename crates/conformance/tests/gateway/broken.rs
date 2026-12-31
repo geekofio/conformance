@@ -1,10 +1,10 @@
-//! Faults that change an answer whatever the gateway did: a status or an outcome the interface
-//! does not have, and a token where none may be.
+//! Faults that change an answer whatever the gateway did: a status or an outcome that is wrong for
+//! it, and a token where none may be.
 
 use serde_json::{Value, json};
 
 use super::world::World;
-use super::{Arrived, Fault, Leak, Op};
+use super::{Arrived, Fault, Form, Leak, Op, Side};
 
 fn operation(arrived: &Arrived) -> Option<Op> {
     let path = arrived.path.as_str();
@@ -24,6 +24,48 @@ fn operation(arrived: &Arrived) -> Option<Op> {
     }
 }
 
+fn percent(token: &str, upper: bool) -> String {
+    let encode = |b: u8| match b {
+        b'-' | b'.' | b'_' | b'~' => char::from(b).to_string(),
+        b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
+        b if upper => format!("%{b:02X}"),
+        b => format!("%{b:02x}"),
+    };
+    token.bytes().map(encode).collect()
+}
+
+fn base64(token: &str, url_safe: bool, padded: bool) -> String {
+    let mut alphabet: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
+    alphabet.extend(if url_safe { ['-', '_'] } else { ['+', '/'] });
+    let (mut out, mut held, mut bits) = (String::new(), 0u32, 0);
+    for byte in token.bytes() {
+        held = held << 8 | u32::from(byte);
+        bits += 8;
+        while bits >= 6 {
+            bits -= 6;
+            out.push(alphabet[(held >> bits) as usize & 63]);
+        }
+    }
+    if bits > 0 {
+        out.push(alphabet[(held << (6 - bits)) as usize & 63]);
+    }
+    while padded && out.len() % 4 != 0 {
+        out.push('=');
+    }
+    out
+}
+
+fn encoded(token: &str, form: Form) -> String {
+    match form {
+        Form::PercentUpper => percent(token, true),
+        Form::PercentLower => percent(token, false),
+        Form::Base64 => base64(token, false, true),
+        Form::Base64Unpadded => base64(token, false, false),
+        Form::Base64Url => base64(token, true, true),
+        Form::Base64UrlUnpadded => base64(token, true, false),
+    }
+}
+
 impl World {
     pub(super) fn broken(&self, arrived: &Arrived, status: &mut u16, body: &mut Value) {
         let asked: Value = serde_json::from_slice(&arrived.body).unwrap_or_default();
@@ -36,6 +78,7 @@ impl World {
             match *fault {
                 Fault::ServerError(op) if matches(op) => *status = 500,
                 Fault::UnknownOutcome(op) if matches(op) => body["outcome"] = json!("pending"),
+                Fault::AnswersUnder(name, other) if matches(Op::Call(name)) => *status = other,
                 _ => {}
             }
         }
@@ -68,11 +111,18 @@ impl World {
             return (plain(body), None);
         };
         let calls = arrived.path == "/v0/calls";
+        let people = arrived.side == Some(Side::People);
         let here = match leak {
-            Leak::CallAnswer | Leak::Escaped | Leak::AnotherAgents | Leak::Header => calls,
+            Leak::CallAnswer
+            | Leak::Escaped
+            | Leak::Encoded(_)
+            | Leak::AnotherAgents
+            | Leak::Header => calls,
             Leak::ReadCall => arrived.path.starts_with("/v0/calls/"),
             Leak::Kinds => arrived.path == "/v0/kinds",
             Leak::Published => arrived.path == "/v0/published",
+            Leak::PeopleKinds => people && arrived.path == "/v0/kinds",
+            Leak::PeoplePublished => people && arrived.path == "/v0/published",
         };
         if !here {
             return (plain(body), None);
@@ -80,7 +130,10 @@ impl World {
         if leak == Leak::Header {
             return (plain(body), Some(format!("Bearer {token}")));
         }
-        body["detail"] = json!(token);
+        body["detail"] = match leak {
+            Leak::Encoded(form) => json!(encoded(&token, form)),
+            _ => json!(token),
+        };
         let mut sent = plain(body);
         if leak == Leak::Escaped {
             let first = token.chars().next().unwrap_or_default();

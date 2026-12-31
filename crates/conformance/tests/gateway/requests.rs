@@ -37,6 +37,17 @@ impl World {
             "context": {"payloadFingerprint": "0".repeat(64)},
             "payload": request.payload, "digest": request.digest,
         });
+        if self.has(Fault::RewritesAgents) {
+            let payload = &mut shown["payload"];
+            let time = payload["expiresAt"].as_str().unwrap_or_default();
+            payload["expiresAt"] = json!(time.replace('Z', ".000+00:00"));
+            if let Some(actions) = payload["kind"]["actions"].as_array_mut() {
+                actions.reverse();
+            }
+        }
+        if self.has(Fault::ShowsAnUnreadableTime) {
+            shown["payload"]["expiresAt"] = json!("tomorrow");
+        }
         if self.has(Fault::ShowsAnother(Part::Agent)) {
             shown["chain"] = json!(["somebody"]);
         }

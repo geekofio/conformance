@@ -81,8 +81,12 @@ pub enum Fault {
     UnknownRequestState,
     /// Conforming: `callId` is optional on a refusal.
     OmitsCallIdWhenRefused,
-    /// Conforming: an agent's time and actions are written another way.
+    /// Conforming: times and actions are written another way, in an agent and in a shown payload.
     RewritesAgents,
+    /// The right body of a `call` under a status the interface gives another answer.
+    AnswersUnder(&'static str, u16),
+    /// `showRequest` gives a payload whose `expiresAt` is no time.
+    ShowsAnUnreadableTime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +99,22 @@ pub enum Leak {
     Escaped,
     /// In a call's answer, the token of an agent that did not ask.
     AnotherAgents,
+    /// In a call's answer, the token encoded.
+    Encoded(Form),
+    /// In the kinds read at the people's base URL only.
+    PeopleKinds,
+    /// In the published numbers read at the people's base URL only.
+    PeoplePublished,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    PercentUpper,
+    PercentLower,
+    Base64,
+    Base64Unpadded,
+    Base64Url,
+    Base64UrlUnpadded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +138,10 @@ pub enum Change {
     Nothing,
     /// The agent is right and the call's result is not.
     Result,
+    /// A status the interface does not have.
+    Status,
+    /// An `expiresAt` that is no time.
+    Time,
 }
 
 /// An operation, or `call` with one action.

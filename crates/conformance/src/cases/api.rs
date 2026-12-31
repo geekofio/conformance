@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::statuses;
 use crate::call::Response;
 use crate::context::Context;
 use crate::credentials::{Role, Secret};
@@ -226,7 +227,15 @@ pub(crate) async fn searched_call<'c>(
         .no_secrets()
         .send()
         .await?;
-    answer(response, context)
+    let answer = answer(response, context)?;
+    let said = &answer.said;
+    if statuses::of_call(&said.outcome, said.reason.as_deref()) != Some(answer.response.status) {
+        let status = answer.response.status;
+        return Err(answer.response.error(format!(
+            "`call` answered {status}, which is not the status of what it says"
+        )));
+    }
+    Ok(answer)
 }
 
 pub(crate) async fn read_call<'c>(

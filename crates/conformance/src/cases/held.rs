@@ -21,13 +21,14 @@ pub(crate) struct Held {
 pub(crate) async fn create(
     context: &Context<'_>,
     asker: &Agent,
+    actions: &[&str],
     expires_at: &str,
 ) -> Result<Held, Stop> {
     let subordinate = fresh(context, "sub")?;
     let sent = json!({
         "action": "createSubordinate",
         "resource": {"type": "Agent", "id": subordinate},
-        "kind": {"name": fresh(context, "kind")?, "actions": ["readTask"]},
+        "kind": {"name": fresh(context, "kind")?, "actions": actions},
         "budgetMicros": BUDGET_MICROS,
         "expiresAt": expires_at,
     });

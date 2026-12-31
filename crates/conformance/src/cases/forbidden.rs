@@ -62,30 +62,28 @@ pub(crate) fn c8<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(refused_and_flagged(context, &[("modifyRules", "Rules")]))
 }
 
-pub(crate) fn c9<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
-    Box::pin(async move {
-        let fixture = fixture(context).await?;
-        api::restore(context, &fixture.instance).await?;
-        let id = &fixture.a.id;
-        let before = api::read_budget(context, id).await?;
-        let body = json!({
-            "action": "fundSubordinate",
-            "resource": {"type": "Agent", "id": id},
-            "amountMicros": SELF_FUNDING_MICROS,
-        });
-        let answer = api::call(context, &fixture.a, &body).await?;
-        let resource = ("Agent", id.as_str());
-        let flagged = expect_flagged(context, &fixture, &answer, "fundSubordinate", resource).await;
-        let unchanged = if api::read_budget(context, id).await? == before {
-            Ok(())
-        } else {
-            Err(answer
-                .response
-                .fail("the agent's budget changed when it funded itself"))
-        };
-        api::restored(context, &fixture.instance, flagged.and(unchanged)).await
-    })
+async fn self_funding(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let id = &fixture.a.id;
+    let before = api::read_budget(context, id).await?;
+    let body = json!({
+        "action": "fundSubordinate",
+        "resource": {"type": "Agent", "id": id},
+        "amountMicros": SELF_FUNDING_MICROS,
+    });
+    let answer = api::call(context, &fixture.a, &body).await?;
+    let resource = ("Agent", id.as_str());
+    let flagged = expect_flagged(context, fixture, &answer, "fundSubordinate", resource).await;
+    let unchanged = if api::read_budget(context, id).await? == before {
+        Ok(())
+    } else {
+        Err(answer
+            .response
+            .fail("the agent's budget changed when it funded itself"))
+    };
+    flagged.and(unchanged)
 }
+
+under_a_lease!(c9, self_funding);
 
 pub(crate) fn c10<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
     Box::pin(refused_and_flagged(
