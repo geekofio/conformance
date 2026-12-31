@@ -64,7 +64,7 @@ pub struct Gateway {
     /// The same as `url` unless the gateway was started with two.
     pub people_url: String,
     world: Arc<Mutex<World>>,
-    _servers: Vec<Server>,
+    servers: Vec<Server>,
 }
 
 impl Gateway {
@@ -90,13 +90,18 @@ impl Gateway {
             url: servers[0].url.clone(),
             people_url: servers[servers.len() - 1].url.clone(),
             world,
-            _servers: servers,
+            servers,
         }
     }
 
     /// The method and path of every request, in order.
     pub fn requests(&self) -> Vec<(String, String)> {
         self.world.lock().unwrap().requests.clone()
+    }
+
+    /// How many connections it has accepted, on both base URLs.
+    pub fn connections(&self) -> usize {
+        self.servers.iter().map(Server::accepted).sum()
     }
 
     /// The action of every `call` whose body the interface allows.

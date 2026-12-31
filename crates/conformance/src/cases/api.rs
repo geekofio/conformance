@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{statuses, time};
-use crate::call::Response;
+use crate::call::{Call, Response};
 use crate::context::Context;
 use crate::credentials::{Role, Secret};
 use crate::model::Stop;
@@ -162,6 +162,32 @@ pub(crate) async fn person_keyed<'c>(
     body: Option<&Value>,
     key: Option<&str>,
 ) -> Result<Response<'c>, Stop> {
+    person_call(context, role, method, path, body, key)?
+        .send()
+        .await
+}
+
+/// `person_keyed`, as one of several copies in flight together.
+pub(crate) async fn person_copy<'c>(
+    context: &'c Context<'_>,
+    role: Role,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    key: Option<&str>,
+) -> Result<Response<'c>, Stop> {
+    let call = person_call(context, role, method, path, body, key)?;
+    call.own_connection().send().await
+}
+
+fn person_call<'c, 'a>(
+    context: &'c Context<'a>,
+    role: Role,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    key: Option<&str>,
+) -> Result<Call<'c, 'a>, Stop> {
     let mut call = context
         .people()
         .request(method, path)
@@ -173,7 +199,7 @@ pub(crate) async fn person_keyed<'c>(
     if let Some(body) = body {
         call = call.json(body);
     }
-    call.send().await
+    Ok(call)
 }
 
 pub(crate) async fn read<T: DeserializeOwned>(
@@ -298,7 +324,8 @@ pub(crate) async fn searched_call<'c>(
     tokens: &[Secret],
 ) -> Result<Answer<'c>, Stop> {
     let key = context.idempotency_key()?;
-    sent_call(context, agent, body, Some(&key), tokens).await
+    let call = agent_call(context, agent, body, Some(&key));
+    sent_call(context, call.must_not_hold(tokens)).await
 }
 
 /// `call`, under the key the test gives, or none.
@@ -308,26 +335,39 @@ pub(crate) async fn keyed_call<'c>(
     body: &Value,
     key: Option<&str>,
 ) -> Result<Answer<'c>, Stop> {
-    sent_call(context, agent, body, key, &[]).await
+    sent_call(context, agent_call(context, agent, body, key)).await
 }
 
-async fn sent_call<'c>(
+/// `keyed_call`, as one of several copies in flight together.
+pub(crate) async fn call_copy<'c>(
     context: &'c Context<'_>,
     agent: &Agent,
     body: &Value,
     key: Option<&str>,
-    tokens: &[Secret],
 ) -> Result<Answer<'c>, Stop> {
+    let call = agent_call(context, agent, body, key);
+    sent_call(context, call.own_connection()).await
+}
+
+fn agent_call<'c, 'a>(
+    context: &'c Context<'a>,
+    agent: &Agent,
+    body: &Value,
+    key: Option<&str>,
+) -> Call<'c, 'a> {
     let mut call = context
         .agents()
         .post("/v0/calls")
         .bearer(&agent.token)
         .json(body)
-        .must_not_hold(tokens)
         .no_secrets();
     if let Some(key) = key {
         call = call.idempotency_key(key);
     }
+    call
+}
+
+async fn sent_call<'c>(context: &'c Context<'_>, call: Call<'c, '_>) -> Result<Answer<'c>, Stop> {
     let response = call.send().await?;
     let answer = answer(response, context)?;
     let said = &answer.said;

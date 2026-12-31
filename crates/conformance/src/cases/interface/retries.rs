@@ -181,7 +181,7 @@ async fn subordinate_funded(context: &Context<'_>, fixture: &Fixture) -> Result<
         "amountMicros": FUNDING_MICROS,
     });
     let copies = (0..COPIES)
-        .map(|_| api::keyed_call(context, &parent, &body, Some(&key)))
+        .map(|_| api::call_copy(context, &parent, &body, Some(&key)))
         .collect();
 
     let mut judged = Ok(());
@@ -267,7 +267,7 @@ async fn top_level_funded(context: &Context<'_>, fixture: &Fixture) -> Result<()
     let copies = (0..COPIES)
         .map(|_| {
             let role = Role::LeaseHolder;
-            api::person_keyed(context, role, Method::POST, &path, Some(&body), Some(&key))
+            api::person_copy(context, role, Method::POST, &path, Some(&body), Some(&key))
         })
         .collect();
 
