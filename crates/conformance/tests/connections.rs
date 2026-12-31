@@ -5,9 +5,10 @@ mod gateway;
 
 use common::{StandIn, report};
 use gateway::Gateway;
-use gateway::harness::{assert_only, run_core};
+use gateway::harness::{assert_only, config, outcomes, run_core};
 use geekofio_conformance::{
-    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Status, Test, TestFuture,
+    BaseUrl, Config, Context, Credentials, Effect, List, Outcome, Phase, Registry, Status, Test,
+    TestFuture, run,
 };
 
 fn twenty_reads<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
@@ -59,4 +60,16 @@ async fn a_core_run_opens_far_fewer_connections_than_it_sends_requests() {
         connections * 20 < requests,
         "{connections} connections for {requests} requests"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_copy_that_i3_sends_at_once_has_its_own_connection() {
+    let gateway = Gateway::start(&[]);
+    let mut config = config(&gateway, &["I3"], None);
+    config.lists = vec![List::Interface];
+    let report = run(&Registry::standard().unwrap(), &config).await.unwrap();
+    assert_eq!(outcomes(&report), [("I3", Outcome::Passed)], "{report:#?}");
+    // Two fundings of eight copies each, and one connection for the rest at each base URL.
+    let connections = gateway.connections();
+    assert!(connections >= 2 * 8 + 2, "{connections} connections");
 }
