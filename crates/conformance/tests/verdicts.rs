@@ -94,14 +94,12 @@ fn meets_it_first<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_failure_or_an_error_is_not_hidden_by_not_built() {
+async fn a_failure_wins_over_not_built_and_not_built_over_an_error() {
     let server = StandIn::start();
     let status = "expected status 200, got 403";
-    let not_json = "the 200 response is not the JSON the test expects";
-    let cases: [(TestFn, Outcome, &str); 4] = [
+    let cases: [(TestFn, Outcome, &str); 3] = [
         (fails_then_drops, Outcome::Failed, status),
         (fails_then_propagates, Outcome::Failed, status),
-        (errs_then_propagates, Outcome::Errored, not_json),
         (
             errs_fails_then_propagates,
             Outcome::Failed,
@@ -115,9 +113,12 @@ async fn a_failure_or_an_error_is_not_hidden_by_not_built() {
         assert_eq!(report.incomplete, Incomplete::default());
     }
 
-    let first = case("T1", Status::Implemented(meets_it_first));
-    let report = run_on(vec![first], &server).await;
-    assert_eq!(report.tests[0].outcome, Outcome::NotBuilt, "{report:?}");
+    // An error from before `no_executor` does not make the gateway any less without it.
+    for body in [meets_it_first as TestFn, errs_then_propagates] {
+        let report = run_on(vec![case("T1", Status::Implemented(body))], &server).await;
+        assert_eq!(report.tests[0].outcome, Outcome::NotBuilt, "{report:?}");
+        assert_eq!(report.incomplete.not_built, 1);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
