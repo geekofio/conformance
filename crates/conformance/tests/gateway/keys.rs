@@ -71,6 +71,9 @@ impl World {
             if self.slips(Slip::AnswersCopiesInFlightUnavailable) {
                 return Err(refused(503, "unavailable"));
             }
+            if self.slips(Slip::AnswersCopiesInFlightUnreadable) {
+                return Err(refused(503, "ledger_unreadable"));
+            }
             if self.slips(Slip::AnswersCopiesInFlightWithAConflict) {
                 return Err(refused(409, "conflict"));
             }
@@ -150,6 +153,7 @@ impl World {
             Slip::FundsAgentCopiesInFlight,
             Slip::AnswersCopiesInFlightUnavailable,
             Slip::AnswersCopiesInFlightWithAConflict,
+            Slip::AnswersCopiesInFlightUnreadable,
         ]
         .into_iter()
         .any(|slip| self.slips(slip));

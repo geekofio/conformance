@@ -144,6 +144,9 @@ impl World {
                 self.store(&call);
             }
             let any = self.has(Fault::Slips(Slip::ShowsAnyAgentsCall));
+            if self.has(Fault::Slips(Slip::HidesACallFromItsOwnAgent)) {
+                return (200, json!({"outcome": "refused", "reason": "not_found"}));
+            }
             return match self.calls.get(call_id) {
                 Some((agent, state)) if any || *agent == caller => (200, state.clone()),
                 _ => refused(404, "not_found"),
@@ -252,6 +255,8 @@ impl World {
         if self.stopped() {
             return if spared || ignored {
                 Ok(())
+            } else if self.has(Fault::Slips(Slip::CallsAStoppedCallLapsed)) {
+                Err(refused(403, "lease_lapsed"))
             } else {
                 Err(refused(403, "stopped"))
             };
@@ -405,12 +410,12 @@ impl World {
             return reply;
         }
         let id = call["resource"]["id"].as_str().unwrap_or_default();
-        let name = call["kind"]["name"].as_str().unwrap_or_default();
-        // A call of a new kind is held before anything looks at the id.
-        let used = self.kinds.contains_key(name) && self.agents.contains_key(id);
-        if used && !self.has(Fault::Slips(Slip::ReusesASubordinatesId)) {
+        let later = self.has(Fault::Slips(Slip::HoldsBeforeTheIdCheck))
+            || self.has(Fault::Slips(Slip::ReusesASubordinatesId));
+        if self.agents.contains_key(id) && !later {
             return refused(409, "registry_refused");
         }
+        let name = call["kind"]["name"].as_str().unwrap_or_default();
         if self.has(Fault::Draws(Draws::OnlyWhenHeld)) && self.kinds.contains_key(name) {
             let request_id = self.file(caller, call_id, call);
             self.carry_out(&request_id);

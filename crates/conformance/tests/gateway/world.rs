@@ -266,6 +266,17 @@ impl World {
             return;
         };
         request.state = Decision::Ended;
+        let used = self.agents.contains_key(&request.subordinate)
+            && self
+                .faults
+                .contains(&Fault::Slips(Slip::HoldsBeforeTheIdCheck));
+        if used {
+            if let Some((_, state)) = self.calls.get_mut(&request.call_id) {
+                *state = json!({"outcome": "refused", "callId": request.call_id,
+                                "reason": "registry_refused"});
+            }
+            return;
+        }
         let mut agent = Agent {
             kind: request.kind.clone(),
             parent: Some(request.parent.clone()),

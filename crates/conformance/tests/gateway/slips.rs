@@ -19,6 +19,16 @@ pub enum Slip {
     /// `unavailable`.
     AnswersCopiesInFlightUnavailable,
     AnswersCopiesInFlightWithAConflict,
+    /// The same, told that the ledger cannot be read.
+    AnswersCopiesInFlightUnreadable,
+    /// Conforming: a used id is refused once the held call is approved.
+    HoldsBeforeTheIdCheck,
+    /// A call while the system is stopped is refused with `lease_lapsed`.
+    CallsAStoppedCallLapsed,
+    /// `readCall` of the caller's own call says `not_found`.
+    HidesACallFromItsOwnAgent,
+    /// `readAgent` of a retired agent is `not_found`.
+    ForgetsRetiredAgents,
     /// Every copy of a subordinate's funding is a call of its own.
     FilesACallForEachCopy,
     AnswersARepeatWithAnotherResult,

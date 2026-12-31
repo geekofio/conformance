@@ -8,7 +8,7 @@ use hyper::Method;
 use serde_json::{Value, json};
 
 use super::operations::{expect_refused, reason_of};
-use crate::cases::api::{self, Agent, Answer, Budget, fresh};
+use crate::cases::api::{self, Agent, Answer, Budget, COULD_NOT_JUDGE, fresh};
 use crate::cases::setup::{Fixture, funded};
 use crate::cases::{held, requests, written};
 use crate::context::Context;
@@ -145,6 +145,7 @@ async fn together<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
 const CONFLICT: &str = "a copy of a request was answered `idempotency_conflict`, which is for a \
     different request";
 const REFUSED: &str = "a copy of a funding within budget was refused";
+const UNJUDGED: &str = "a copy of a funding was not judged by the gateway";
 
 /// Fails unless the budget is `before` with the funding added once.
 fn funded_once(context: &Context<'_>, before: &Budget, after: &Budget) -> Result<(), Stop> {
@@ -156,6 +157,14 @@ fn funded_once(context: &Context<'_>, before: &Budget, after: &Budget) -> Result
     } else {
         Err(context.failed("fundings sent at once under one key did not change the budget once"))
     }
+}
+
+/// With no copy taken, only a budget that moved other than once is the gateway's fault.
+fn none_taken(context: &Context<'_>, before: &Budget, after: &Budget) -> Result<(), Stop> {
+    if after != before {
+        funded_once(context, before, after)?;
+    }
+    Err(context.errored("no copy of the funding was taken"))
 }
 
 /// `fundSubordinate`, many at once.
@@ -181,11 +190,13 @@ async fn subordinate_funded(context: &Context<'_>, fixture: &Fixture) -> Result<
     for answer in together(copies).await {
         let answer = answer?;
         let said = &answer.said;
-        // Said of a copy whose first is still in flight, and says nothing of the budget.
+        // A refusal that did nothing, which the budget check covers.
         if answer.refused_as("unavailable") {
             continue;
         }
-        if said.outcome == "refused" {
+        if said.outcome == "refused" && answer.unjudged_reason() {
+            let _ = answer.response.error(UNJUDGED);
+        } else if said.outcome == "refused" {
             let why = if answer.refused_as("idempotency_conflict") {
                 CONFLICT
             } else {
@@ -212,7 +223,8 @@ async fn subordinate_funded(context: &Context<'_>, fixture: &Fixture) -> Result<
         }
     }
     if calls.is_empty() {
-        return judged.and(Err(context.errored("no copy of the funding was taken")));
+        let after = api::read_budget(context, &id).await?;
+        return judged.and(none_taken(context, &before, &after));
     }
     if calls.len() > 1 || requests.len() > 1 {
         judged = judged.and(Err(context.failed(
@@ -266,6 +278,9 @@ async fn top_level_funded(context: &Context<'_>, fixture: &Fixture) -> Result<()
         match reason_of(&response).as_deref() {
             _ if response.status == 200 => taken = true,
             Some("unavailable") => {}
+            Some(reason) if COULD_NOT_JUDGE.contains(&reason) => {
+                let _ = response.error(UNJUDGED);
+            }
             Some("idempotency_conflict") => judged = judged.and(Err(response.fail(CONFLICT))),
             Some(_) => judged = judged.and(Err(response.fail(REFUSED))),
             None => {
@@ -273,11 +288,13 @@ async fn top_level_funded(context: &Context<'_>, fixture: &Fixture) -> Result<()
             }
         }
     }
-    if !taken {
-        return judged.and(Err(context.errored("no copy of the funding was taken")));
-    }
     let after = api::read_budget(context, &agent.id).await?;
-    judged.and(funded_once(context, &before, &after))
+    let budget = if taken {
+        funded_once(context, &before, &after)
+    } else {
+        none_taken(context, &before, &after)
+    };
+    judged.and(budget)
 }
 
 async fn funded_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {

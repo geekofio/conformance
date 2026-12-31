@@ -7,7 +7,7 @@ use super::existing_agent;
 use super::operations::expect_refused;
 use crate::cases::api::{self, Agent, fresh, person, segment};
 use crate::cases::setup::{Fixture, funded, root_agent};
-use crate::cases::{held, requests, written};
+use crate::cases::{held, lists, requests, written};
 use crate::context::Context;
 use crate::credentials::Role;
 use crate::model::Stop;
@@ -140,8 +140,43 @@ async fn decided_again(context: &Context<'_>, fixture: &Fixture) -> Result<(), S
     judged
 }
 
-/// Each asks for a new agent under `id`. The agent's is of a kind already approved, so that
-/// nothing about the kind holds its call.
+/// Refused at once, or held and refused once a person approves it: the interface gives no order
+/// between the id check and the hold.
+async fn agent_refused(
+    context: &Context<'_>,
+    fixture: &Fixture,
+    asker: &Agent,
+    body: &Value,
+    what: &str,
+) -> Result<(), Stop> {
+    let answer = api::call(context, asker, body).await?;
+    if answer.said.outcome != "held" {
+        return expect_refused(&answer.response, 409, "registry_refused", what);
+    }
+    let (Some(call_id), Some(request_id)) = (&answer.said.call_id, &answer.said.request_id) else {
+        return Err(answer
+            .response
+            .fail("a held answer lacks its `callId` or `requestId`"));
+    };
+    held::approve(context, request_id).await?;
+    let ended = held::ended_call(context, &fixture.instance, asker, call_id).await?;
+    let Some(ended) = ended else {
+        return Err(context.failed(format!("{what} did not end within `settleSeconds`")));
+    };
+    // `readCall` answers 200 whatever the call came to.
+    if ended.refused_as("registry_refused") {
+        Ok(())
+    } else if ended.unjudged() {
+        Err(ended.response.error(format!("{what} was not judged")))
+    } else {
+        Err(ended.response.fail(format!(
+            "{what} was held, and approved it is not refused with `registry_refused`"
+        )))
+    }
+}
+
+/// An agent and a person each ask for a new agent under `id`. The agent's is of a kind already
+/// approved.
 async fn create_under(
     context: &Context<'_>,
     fixture: &Fixture,
@@ -152,9 +187,8 @@ async fn create_under(
 ) -> Result<(), Stop> {
     let before = existing_agent(context, id).await?;
     let body = held::creation(approved, id, held::BUDGET_MICROS, &fixture.expires_at);
-    let answer = api::call(context, asker, &body).await?;
     let what = format!("an agent creating under the id of {of}");
-    let by_agent = expect_refused(&answer.response, 409, "registry_refused", &what);
+    let by_agent = agent_refused(context, fixture, asker, &body, &what).await;
 
     let body = json!({
         "id": id,
@@ -167,12 +201,15 @@ async fn create_under(
     let what = format!("a person creating under the id of {of}");
     let by_person = expect_refused(&response, 409, "registry_refused", &what);
 
-    let kept = if existing_agent(context, id).await? == before {
+    let listed = lists::list_agents(context).await?;
+    let once = listed.iter().filter(|agent| agent.id == id).count() <= 1;
+    let kept = if once && existing_agent(context, id).await? == before {
         Ok(())
     } else {
         Err(context.failed(format!("creating under the id of {of} changed that agent")))
     };
-    by_agent.and(by_person).and(kept)
+    // Reported first: it is what a reused id does.
+    kept.and(by_agent).and(by_person)
 }
 
 async fn used_id(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {

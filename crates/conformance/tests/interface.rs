@@ -8,7 +8,7 @@ mod gateway;
 use std::time::Duration;
 
 use gateway::harness::{config, outcomes};
-use gateway::{Fault, Funding, Gateway, Op, Slip};
+use gateway::{Change, Fault, Funding, Gateway, Op, Slip};
 use geekofio_conformance::{Credentials, List, Outcome, Registry, Report, Status, run};
 
 async fn report(gateway: &Gateway, lists: &[List], filter: &[&str]) -> Report {
@@ -116,6 +116,10 @@ slips! {
         Slip::EndsTheRequestForAnAgent => "I6", "the request was to wait";
     gives_no_cap:
         Slip::OmitsTheCap => "I6", "gives no `capMicros`";
+    calls_a_stopped_call_lapsed:
+        Slip::CallsAStoppedCallLapsed => "I14", "403 `stopped`, and was answered 403 `lease_lapsed`";
+    forgets_a_retired_agent:
+        Slip::ForgetsRetiredAgents => "I13", "an agent that exists reads as `not_found`";
     loses_the_call_id_of_a_result:
         Slip::LosesTheResultsCallId => "I17", "says `done`";
     calls_a_role_unauthenticated:
@@ -131,7 +135,7 @@ slips! {
     calls_a_second_decision_a_conflict:
         Slip::CallsASecondDecisionAConflict => "I12", "was answered 409 `conflict`";
     lets_an_agent_reuse_an_id:
-        Slip::ReusesASubordinatesId => "I13", "an agent creating under the id";
+        Slip::ReusesASubordinatesId => "I13", "changed that agent";
     lets_a_person_reuse_an_id:
         Slip::ReusesARootAgentsId => "I13", "a person creating under the id";
     refuses_a_stop_for_its_long_note:
@@ -144,6 +148,62 @@ slips! {
         Slip::IgnoresTheCallIdFilter => "I17", "does not hold that call id";
     leaves_the_outcome_out_of_a_calls_entries:
         Slip::LeavesTheOutcomeOutByCall => "I17", "which the call came to";
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn gives_another_agent_in_an_approved_result() {
+    let fault = Fault::CarriesOutAnother(Change::Id);
+    caught(&[fault], "I4", "does not give its agent", false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn copies_it_cannot_judge_do_not_hide_a_budget_that_stays_put() {
+    let faults = [
+        Fault::Funds(Funding::MovesNothing),
+        Fault::Slips(Slip::AnswersCopiesInFlightUnreadable),
+    ];
+    caught(&faults, "I3", "did not change the budget once", false).await;
+}
+
+/// Each is run by itself, and errors its one test without failing it.
+#[tokio::test(flavor = "current_thread")]
+async fn what_leaves_a_test_unjudged() {
+    for (slip, id, reason) in [
+        (
+            Slip::AnswersCopiesInFlightUnreadable,
+            "I3",
+            "a copy of a funding was not judged",
+        ),
+        (
+            Slip::HidesACallFromItsOwnAgent,
+            "I11",
+            "an agent cannot read its own call",
+        ),
+    ] {
+        let gateway = Gateway::start(&[Fault::Slips(slip)]);
+        let report = report(&gateway, &[List::Interface], &[id]).await;
+        assert_eq!(
+            outcomes(&report),
+            [(id, Outcome::Errored)],
+            "{slip:?}: {report:#?}"
+        );
+        let given = report.tests[0].reason.as_deref().unwrap();
+        assert!(given.contains(reason), "{slip:?}: {given}");
+    }
+}
+
+/// The interface gives no order between the id check and the hold.
+#[tokio::test(flavor = "current_thread")]
+async fn a_used_id_may_be_refused_at_once_or_after_approval() {
+    for faults in [&[][..], &[Fault::Slips(Slip::HoldsBeforeTheIdCheck)]] {
+        let gateway = Gateway::start(faults);
+        let report = report(&gateway, &[List::Interface], &["I13"]).await;
+        assert_eq!(
+            outcomes(&report),
+            [("I13", Outcome::Passed)],
+            "{faults:?}: {report:#?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

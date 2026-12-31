@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::world::{Decision, World, refused};
-use super::{Arrived, Fault, Reply};
+use super::{Arrived, Fault, Reply, Slip};
 
 fn after(query: Option<&str>) -> &str {
     query
@@ -39,7 +39,9 @@ impl World {
     }
 
     pub(super) fn read_agent(&self, id: &str) -> Reply {
-        match self.agent_shown(id) {
+        let forgotten = self.has(Fault::Slips(Slip::ForgetsRetiredAgents))
+            && self.agents.get(id).is_some_and(|a| a.status == "retired");
+        match self.agent_shown(id).filter(|_| !forgotten) {
             Some(shown) => (200, shown),
             None => refused(404, "not_found"),
         }

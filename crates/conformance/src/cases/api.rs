@@ -86,6 +86,12 @@ impl Answer<'_> {
         }
     }
 
+    /// Whether the reason says the gateway could not decide or carry out.
+    pub(crate) fn unjudged_reason(&self) -> bool {
+        let reason = self.said.reason.as_deref();
+        reason.is_some_and(|reason| COULD_NOT_JUDGE.contains(&reason))
+    }
+
     pub(crate) fn refused_as(&self, reason: &str) -> bool {
         self.said.outcome == "refused" && self.said.reason.as_deref() == Some(reason)
     }
