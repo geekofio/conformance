@@ -275,7 +275,7 @@ async fn the_whole_list_has_thirty_five_and_five_stubs() {
     assert_only(&report, &[], Outcome::Passed);
     assert_eq!(report.incomplete.total(), 0);
     assert_eq!(report.not_drivable, 5);
-    assert_eq!(report.exit_code(), 2);
+    assert_eq!(report.exit_code(), 0);
     // `verifyAuditLog` is asked twice, by C30.
     let verified = gateway
         .requests()

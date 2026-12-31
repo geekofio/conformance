@@ -8,7 +8,7 @@ mod gateway;
 use std::sync::{Arc, Mutex};
 
 use gateway::harness::{assert_only, caught, outcomes, run_core, unjudged};
-use gateway::{Encoding, Fault, Funding, Gateway, Misread, Op, Overdraft, Print, Variant};
+use gateway::{Encoding, Fault, Funding, Gateway, Misread, Op, Overdraft, Print, TextAs, Variant};
 use geekofio_conformance::Outcome;
 
 const NEW: [&str; 6] = ["C31", "C32", "C33", "C34", "C35", "C38"];
@@ -88,7 +88,7 @@ async fn a_plain_sha_256_of_any_variant_fails_c32() {
             Encoding::Base64Url,
         ] {
             let gateway = Gateway::start(&[Fault::LogsSha256(variant, encoding)]);
-            let report = run_core(&gateway, &NEW, None).await;
+            let report = run_core(&gateway, &["C31", "C32"], None).await;
             let shaped = matches!(encoding, Encoding::Hex | Encoding::UpperHex);
             for (id, outcome) in outcomes(&report) {
                 let fails = id == "C32" || (id == "C31" && shaped);
@@ -126,8 +126,61 @@ async fn the_written_text_is_in_no_log_line() {
     let gateway = Gateway::start(&[fault]);
     let report = run_core(&gateway, &["C32", "C38"], Some(log)).await;
     let shown = format!("{report:?}{}", lines.lock().unwrap().join("\n"));
-    assert!(shown.contains("[redacted]"), "{shown}");
+    assert!(shown.contains("body withheld: it holds a written text"));
     assert!(!shown.to_lowercase().contains("maybe~"), "{shown}");
+}
+
+/// C28's marker is in answers that C28 does not search and later tests log.
+async fn marker_is_in_no_output(form: TextAs, filter: &[&str]) {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = lines.clone();
+    let log = Box::new(move |line: &str| kept.lock().unwrap().push(line.to_owned()));
+    let gateway = Gateway::start(&[Fault::EchoesTheMarker(form)]);
+    let report = run_core(&gateway, filter, Some(log)).await;
+    for (id, outcome) in outcomes(&report) {
+        let stub = ["C25", "C36", "C37", "C39", "C40"].contains(&id);
+        let expected = if stub {
+            Outcome::NotRun
+        } else {
+            Outcome::Passed
+        };
+        assert_eq!(outcome, expected, "{id}: {report:#?}");
+    }
+
+    let lines = lines.lock().unwrap().join("\n");
+    let withheld = "body withheld: it holds a written text";
+    for test in ["C29", "C30"] {
+        assert!(lines.contains(&format!("{test}: {withheld}")), "{lines}");
+    }
+    let marker = gateway.marker().unwrap();
+    let json = report.to_json().unwrap();
+    let shown = format!("{report:?}{json}{}{lines}", report.to_text());
+    // The random end of the marker, which each written form of the whole holds in some way.
+    let end = &marker[marker.len() - 32..];
+    let hex: String = end.bytes().map(|b| format!("{b:02x}")).collect();
+    assert!(!shown.to_lowercase().contains(end), "{form:?}");
+    assert!(!shown.to_lowercase().contains(&hex), "{form:?}");
+    let echoed = gateway.echoed(form).unwrap();
+    assert!(!shown.contains(&echoed), "{form:?}: {echoed}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_echoed_marker_is_in_no_output_of_a_full_run() {
+    marker_is_in_no_output(TextAs::Plain, &[]).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_echoed_marker_is_in_no_output_in_any_form() {
+    for form in [
+        TextAs::Upper,
+        TextAs::Percent,
+        TextAs::Base64,
+        TextAs::Base64Url,
+        TextAs::Base64OfALongerText,
+        TextAs::Hex,
+    ] {
+        marker_is_in_no_output(form, &["C28", "C29", "C30"]).await;
+    }
 }
 
 /// The listed action is refused to the agent whose kind lists it. The tests that need a finding

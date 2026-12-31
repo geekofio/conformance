@@ -10,7 +10,7 @@ use crate::client::HttpClient;
 use crate::credentials::{Credentials, Role, Secret};
 use crate::model::{Effect, RequestLine, Stop, StopKind};
 use crate::redact::Redactor;
-use crate::search::hex;
+use crate::search::{self, hex};
 use crate::wait;
 
 const EXCERPT_CHARS: usize = 200;
@@ -30,6 +30,8 @@ pub struct Context<'a> {
     pub(crate) setup: &'a RefCell<Option<Result<Fixture, Stop>>>,
     /// Every agent's token the run has had issued.
     pub(crate) issued: &'a RefCell<Vec<Secret>>,
+    /// Every text the run has written and searched the log for.
+    pub(crate) written: &'a RefCell<Vec<String>>,
 }
 
 /// What a test has met so far, whatever it then does with it.
@@ -154,6 +156,15 @@ impl<'a> Context<'a> {
         Secret::new(value)
     }
 
+    /// Keeps a written text out of every later output: each form of it is redacted, and no
+    /// body that holds it in any form the suite searches for is logged.
+    pub(crate) fn written_text(&self, text: &str) {
+        for form in search::text_forms(text) {
+            self.secret(&form);
+        }
+        self.written.borrow_mut().push(text.to_owned());
+    }
+
     /// A key no earlier call has used, in this run or any other.
     pub fn idempotency_key(&self) -> Result<String, Stop> {
         let mut bytes = [0u8; 16];
@@ -195,6 +206,11 @@ impl<'a> Context<'a> {
         }
         if !all_found {
             self.log("body withheld: a declared secret field is not there");
+            return;
+        }
+        let written = self.written.borrow();
+        if written.iter().any(|text| search::holds_text(body, text)) {
+            self.log("body withheld: it holds a written text");
             return;
         }
         // Writing JSON out afresh removes optional escapes that would hide a secret.

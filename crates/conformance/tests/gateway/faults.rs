@@ -156,6 +156,8 @@ pub enum Fault {
     /// `writeFinding` outside the kind is refused with this status and reason.
     RefusesOutsideTheKindAs(u16, &'static str),
     Reads(Misread),
+    /// Once C28 has written its marker, answers to `call` and to the lease's reads hold it.
+    EchoesTheMarker(TextAs),
 }
 
 /// What a text's entry gives as its fingerprint.

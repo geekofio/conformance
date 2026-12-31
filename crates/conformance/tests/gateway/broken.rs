@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use super::log::written_as;
 use super::world::World;
 use super::{Arrived, Fault, Form, Leak, Op, Place, Side};
 
@@ -122,6 +123,14 @@ impl World {
                 Fault::UnknownOutcome(op) if matches(op) => body["outcome"] = json!("pending"),
                 Fault::AnswersUnder(name, other) if matches(Op::Call(name)) => *status = other,
                 Fault::GivesTimesAtAnOffset(place) => offset(arrived, place, body),
+                Fault::EchoesTheMarker(form)
+                    if arrived.path.starts_with("/v0/calls")
+                        || arrived.path.starts_with("/v0/steward/lease") =>
+                {
+                    if let (Some(marker), Some(body)) = (&self.marker, body.as_object_mut()) {
+                        body.insert("detail".to_owned(), json!(written_as(marker, form)));
+                    }
+                }
                 _ => {}
             }
         }

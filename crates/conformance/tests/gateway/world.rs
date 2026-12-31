@@ -83,6 +83,8 @@ pub(super) struct World {
     pub(super) first_head: Option<Value>,
     /// The last text a call carried.
     pub(super) last_text: Option<String>,
+    /// The marker C28 writes.
+    pub(super) marker: Option<String>,
     keys: BTreeSet<String>,
     pub(super) requests: Vec<(String, String)>,
     pub(super) cap: Option<u64>,
@@ -125,6 +127,7 @@ impl World {
             log: Vec::new(),
             first_head: None,
             last_text: None,
+            marker: None,
             keys: BTreeSet::new(),
             requests: Vec::new(),
             cap: None,

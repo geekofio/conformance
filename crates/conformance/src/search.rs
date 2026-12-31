@@ -30,11 +30,7 @@ pub(crate) fn holds_any(headers: &HeaderMap, body: &[u8], secrets: &[Secret]) ->
 pub(crate) fn holds_text(body: &[u8], text: &str) -> bool {
     let plain = text.to_ascii_lowercase();
     let hex = hex(text.as_bytes());
-    let in_base64: Vec<String> = (0..3)
-        .flat_map(|before| {
-            [*b"+/", *b"-_"].map(|last| base64_within(text.as_bytes(), before, last))
-        })
-        .collect();
+    let in_base64 = in_base64(text);
     let found = |part: &[u8]| {
         let written = String::from_utf8_lossy(part);
         let lower = written.to_ascii_lowercase();
@@ -84,6 +80,31 @@ pub(crate) fn holds_sha256_of(body: &[u8], text: &str) -> bool {
                 .any(|encoded| joined.contains(encoded.as_str()))
     };
     found(body) || json_strings(body).any(|string| found(string.as_bytes()))
+}
+
+/// What base64 makes of the text wherever it falls in a longer one, in both alphabets.
+fn in_base64(text: &str) -> Vec<String> {
+    (0..3)
+        .flat_map(|before| {
+            [*b"+/", *b"-_"].map(|last| base64_within(text.as_bytes(), before, last))
+        })
+        .collect()
+}
+
+/// The forms `holds_text` looks for that can be written out: the text and its spellings, its
+/// cases, its hex and its base64 within a longer text.
+pub(crate) fn text_forms(text: &str) -> Vec<String> {
+    let in_hex = hex(text.as_bytes());
+    let cases = [
+        text.to_ascii_lowercase(),
+        text.to_ascii_uppercase(),
+        in_hex.to_ascii_uppercase(),
+        in_hex,
+    ];
+    let mut forms = spellings(text).to_vec();
+    forms.extend(cases);
+    forms.extend(in_base64(text));
+    forms
 }
 
 /// Lower-case hex.

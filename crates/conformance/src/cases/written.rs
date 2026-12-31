@@ -9,7 +9,7 @@ use super::setup::{Fixture, root_agent};
 use super::{audit, held};
 use crate::context::Context;
 use crate::model::Stop;
-use crate::search::{hex, holds_sha256_of, holds_text, spellings};
+use crate::search::{holds_sha256_of, holds_text};
 
 /// Enough to be an agent. Nothing here costs.
 const FUNDING_MICROS: u64 = 1_000;
@@ -40,16 +40,7 @@ async fn writer(context: &Context<'_>, fixture: &Fixture) -> Result<Agent, Stop>
 fn text(context: &Context<'_>) -> Result<String, Stop> {
     let mut text = fresh(context, "Maybe~?>")?;
     text.truncate("Maybe~?>-".len() + 12);
-    let in_hex = hex(text.as_bytes());
-    let cases = [
-        in_hex.to_uppercase(),
-        in_hex,
-        text.to_lowercase(),
-        text.to_uppercase(),
-    ];
-    for spelling in spellings(&text).into_iter().chain(cases) {
-        context.secret(&spelling);
-    }
+    context.written_text(&text);
     Ok(text)
 }
 

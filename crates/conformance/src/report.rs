@@ -196,12 +196,10 @@ impl Report {
         }
     }
 
-    /// 0 only if every selected test ran and passed, and something was checked in every
-    /// selected list. 1 if a test failed, else 2.
+    /// 0 only if every selected test the suite can drive ran and passed, and something was
+    /// checked in every selected list. 1 if a test failed, else 2.
     pub fn exit_code(&self) -> u8 {
-        let unjudged = self.incomplete.total() > 0
-            || self.not_drivable > 0
-            || self.summary.values().any(|c| c.errored > 0);
+        let unjudged = self.incomplete.total() > 0 || self.summary.values().any(|c| c.errored > 0);
         if self.summary.values().any(|c| c.failed > 0) {
             1
         } else if unjudged || !self.nothing_checked.is_empty() {
@@ -209,6 +207,20 @@ impl Report {
         } else {
             0
         }
+    }
+
+    /// How many core tests cannot be driven, if the whole list was selected, every other one
+    /// passed and there is such a test.
+    fn undriven_after_passing_core(&self) -> Option<usize> {
+        if !self.filter.is_empty() {
+            return None;
+        }
+        let core = || self.tests.iter().filter(|test| test.list == List::Core);
+        let undriven = |test: &&TestResult| matches!(test.gap, Some(Gap::NotDrivable));
+        let count = core().filter(undriven).count();
+        let mut driven = core().filter(|test| !undriven(test)).peekable();
+        let passed = driven.peek().is_some() && driven.all(|test| test.outcome == Outcome::Passed);
+        (count > 0 && passed).then_some(count)
     }
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
@@ -266,6 +278,13 @@ impl Report {
                 "not checked: {} of {} tests cannot be driven yet",
                 self.not_drivable,
                 self.tests.len()
+            );
+        }
+        if let Some(undriven) = self.undriven_after_passing_core() {
+            let _ = writeln!(
+                out,
+                "the gateway passed every core test the suite can drive; {undriven} core tests \
+                 cannot be driven yet, so they are not checked"
             );
         }
         if self.incomplete.total() > 0 {

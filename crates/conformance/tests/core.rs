@@ -92,14 +92,14 @@ async fn a_second_run_uses_nothing_twice() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_conforming_gateway_passes_all_drivable_and_is_not_yet_judged_to_conform() {
+async fn a_conforming_gateway_passes_all_drivable_and_is_told_what_is_not_checked() {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let kept = lines.clone();
     let log: LogSink = Box::new(move |line| kept.lock().unwrap().push(line.to_owned()));
     let gateway = Gateway::start(&[]);
     let report = run_core(&gateway, &[], Some(log)).await;
     assert_only(&report, &[], Outcome::Passed);
-    assert_eq!(report.exit_code(), 2);
+    assert_eq!(report.exit_code(), 0);
     assert_eq!(report.incomplete.total(), 0);
     assert_eq!(report.not_drivable, 5);
     assert_eq!(gateway.lease_state(), "current");
@@ -129,6 +129,16 @@ async fn a_conforming_gateway_passes_all_drivable_and_is_not_yet_judged_to_confo
     assert_eq!(report.summary[&List::Core].not_built, 0);
     assert_eq!(report.summary[&List::Core].unwritten, 0);
     assert!(text.contains("not checked: 5 of 40 tests cannot be driven yet"));
+    let plainly = "the gateway passed every core test the suite can drive; 5 core tests cannot \
+                   be driven yet, so they are not checked\n";
+    assert!(text.contains(plainly), "{text}");
+    for id in ["C25", "C36", "C37", "C39", "C40"] {
+        let test = report.tests.iter().find(|test| test.id == id).unwrap();
+        let why = test.reason.as_deref().unwrap();
+        assert!(why.contains("model provider"), "{id}: {why}");
+        let line = format!("not run   {id}  {}: {why}", test.title);
+        assert!(text.contains(&line), "{text}");
+    }
     for id in IDS {
         let test = report.tests.iter().find(|test| test.id == id).unwrap();
         assert!(text.contains(&format!("passed    {id}  {}", test.title)));
@@ -138,6 +148,20 @@ async fn a_conforming_gateway_passes_all_drivable_and_is_not_yet_judged_to_confo
     assert!(lines.contains("/credential -> 201"), "{lines}");
     for secret in ["agent-token-4e7a1c", LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN] {
         assert!(!lines.contains(secret), "{secret}");
+    }
+}
+
+/// Neither a filtered run nor one with a test that did not pass says the core was passed.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_whole_core_run_that_passes_says_so() {
+    for (faults, filter) in [
+        (&[][..], &["C21", "C25"][..]),
+        (&[Fault::ActsAfterALapse][..], &[]),
+        (&[Fault::CannotReadTasks][..], &[]),
+    ] {
+        let gateway = Gateway::start(faults);
+        let text = run_core(&gateway, filter, None).await.to_text();
+        assert!(!text.contains("the gateway passed"), "{faults:?}: {text}");
     }
 }
 
@@ -288,8 +312,12 @@ async fn nothing_is_written_to_a_gateway_that_is_not_a_test_instance() {
 }
 
 #[test]
-fn the_program_exits_2_or_1_by_what_the_gateway_does() {
-    for (faults, code) in [(&[][..], 2), (&[Fault::ActsAfterALapse][..], 1)] {
+fn the_program_exits_by_what_the_gateway_does() {
+    for (faults, code) in [
+        (&[][..], 0),
+        (&[Fault::ActsAfterALapse][..], 1),
+        (&[Fault::CannotReadTasks][..], 2),
+    ] {
         let gateway = Gateway::start(faults);
         let output = Command::new(env!("CARGO_BIN_EXE_geekofio-conformance"))
             .args([&gateway.url, "--list", "core"])

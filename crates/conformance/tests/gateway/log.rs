@@ -29,7 +29,7 @@ fn hash_of(entry: &Value) -> String {
         .collect()
 }
 
-fn written_as(text: &str, form: TextAs) -> String {
+pub(super) fn written_as(text: &str, form: TextAs) -> String {
     match form {
         TextAs::Plain => text.to_owned(),
         TextAs::Upper => text.to_uppercase(),
@@ -88,6 +88,9 @@ impl World {
         let text = call["body"].as_str();
         if let Some(text) = text {
             self.last_text = Some(text.to_owned());
+            if text.starts_with("marker~") {
+                self.marker = Some(text.to_owned());
+            }
         }
         if self.has(Fault::LogsNoCall(decision)) {
             return;

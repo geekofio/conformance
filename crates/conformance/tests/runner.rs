@@ -188,7 +188,7 @@ async fn a_secret_a_test_puts_in_its_reason_is_redacted() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_test_that_cannot_be_driven_is_reported_and_keeps_the_status_from_0() {
+async fn a_test_that_cannot_be_driven_is_reported_and_does_not_change_the_status() {
     let server = StandIn::start();
     let waiting = || {
         case(
@@ -202,7 +202,7 @@ async fn a_test_that_cannot_be_driven_is_reported_and_keeps_the_status_from_0() 
     let mut config = config(&server.url);
     config.lists = vec![List::Reference];
     let both = report(tests, &config).await;
-    assert_eq!(both.exit_code(), 2);
+    assert_eq!(both.exit_code(), 0);
     assert_eq!(both.not_drivable, 1);
     assert_eq!(both.incomplete.total(), 0);
     let line = "not checked: 1 of 2 tests cannot be driven yet\n";

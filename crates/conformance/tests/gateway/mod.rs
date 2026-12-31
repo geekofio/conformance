@@ -105,6 +105,16 @@ impl Gateway {
         self.world.lock().unwrap().approved()
     }
 
+    /// The marker C28 wrote.
+    pub fn marker(&self) -> Option<String> {
+        self.world.lock().unwrap().marker.clone()
+    }
+
+    /// That marker as `EchoesTheMarker` writes it.
+    pub fn echoed(&self, form: TextAs) -> Option<String> {
+        self.marker().map(|marker| log::written_as(&marker, form))
+    }
+
     pub fn lease_state(&self) -> &'static str {
         self.world.lock().unwrap().lease_state()
     }
