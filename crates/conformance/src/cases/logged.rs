@@ -165,7 +165,15 @@ async fn acts_logged(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
     let response = requests::decide(context, &held.request_id, "refuse", &digest).await?;
     requests::decision_taken(context, &response, &[])?;
     api::stop(context, Role::LeaseHolder).await?;
-    // Resumes.
+    let state = api::read_lease(context).await?.state;
+    let stopped = match state.as_str() {
+        "stopped" => Ok(()),
+        "current" | "lapsed" | "never_checked_in" => {
+            Err(context.failed("the lease does not read `stopped` after a stop"))
+        }
+        _ => Err(context.errored("the lease has a state the interface does not have")),
+    };
+    // Resumes, if the lease reads `stopped`.
     api::restore(context, &fixture.instance).await?;
     api::set_cap(context, CAP_MICROS).await?;
     let id = segment(&held.asker.id);
@@ -179,9 +187,12 @@ async fn acts_logged(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
         .iter()
         .filter(|e| e["sequence"].as_u64().is_some_and(|s| !before.contains(&s)))
         .collect();
-    let mut judged = Ok(());
+    let resumed = stopped.is_ok();
+    let mut judged = stopped;
     for (act, missing) in ACTS {
-        if !new.iter().any(|entry| entry["operatorAct"] == act) {
+        // With no stop to end, no resume was sent.
+        let sent = resumed || act != "resumeSystem";
+        if sent && !new.iter().any(|entry| entry["operatorAct"] == act) {
             judged = judged.and(Err(context.failed(missing)));
         }
     }

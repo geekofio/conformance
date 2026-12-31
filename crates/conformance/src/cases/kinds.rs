@@ -90,7 +90,15 @@ async fn another_list(context: &Context<'_>, fixture: &Fixture) -> Result<(), St
         "expiresAt": fixture.expires_at,
     });
     let answer = api::call(context, &asker, &body).await?;
-    let ended = matches!(answer.said.outcome.as_str(), "refused" | "failed");
+    let outcome = answer.said.outcome.as_str();
+    let by_name = answer.said.reason.as_deref() == Some("registry_refused");
+    if outcome == "failed" || (outcome == "refused" && !by_name) {
+        // Recorded and carried on: what the test goes on to find may still fail it.
+        let _ = answer
+            .response
+            .error("the call was not refused for its kind, so the name was not judged");
+    }
+    let ended = matches!(outcome, "refused" | "failed");
     let seconds = if ended {
         0
     } else {

@@ -168,11 +168,19 @@ impl World {
         (200, json!({"entries": page, "more": more}))
     }
 
-    fn head(&self) -> Value {
-        json!({"count": self.log.len(), "hash": self.last_hash()})
+    fn head(&mut self) -> Value {
+        let now = json!({"count": self.log.len(), "hash": self.last_hash()});
+        let first = self.first_head.get_or_insert_with(|| now.clone()).clone();
+        if self.has(Fault::FreezesTheHead) {
+            first
+        } else if self.has(Fault::KeepsTheFirstHash) {
+            json!({"count": self.log.len(), "hash": first["hash"]})
+        } else {
+            now
+        }
     }
 
-    pub(super) fn audit_head(&self) -> Reply {
+    pub(super) fn audit_head(&mut self) -> Reply {
         if self.has(Fault::HeadCoversNothing) {
             return (200, json!({"count": 0, "hash": zeros()}));
         }

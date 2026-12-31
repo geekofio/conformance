@@ -170,7 +170,9 @@ impl World {
         if by_role_holder && self.has(Fault::RefusesRoleHolderStop) {
             return refused(403, "wrong_caller");
         }
-        if by_role_holder && self.has(Fault::IgnoresRoleHolderStop) {
+        if self.has(Fault::IgnoresTheStop)
+            || (by_role_holder && self.has(Fault::IgnoresRoleHolderStop))
+        {
             return self.lease_reply();
         }
         let id = self.next("stop");

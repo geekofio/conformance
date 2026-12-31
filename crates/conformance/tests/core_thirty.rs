@@ -88,7 +88,11 @@ faults! {
         Fault::RewritesTheLog => "C30", "expected status 200, got 409";
     passes_any_fingerprint: Fault::VerifiesAnything => "C30", "was changed";
     passes_with_a_shorter_log:
-        Fault::VerifiesToAShorterHead => "C30", "without the one kept";
+        Fault::VerifiesToAShorterHead => "C30", "count has not grown";
+    gives_the_same_head_after_more_calls:
+        Fault::FreezesTheHead => "C30", "count has not grown";
+    counts_more_entries_under_the_same_hash:
+        Fault::KeepsTheFirstHash => "C30", "hash has not changed";
     gives_a_fingerprint_of_nothing:
         Fault::HeadCoversNothing => "C30", "covers no entry";
 }
@@ -118,13 +122,47 @@ async fn published_numbers_that_need_a_token_fail_c21_and_nothing_is_written() {
     assert!(gateway.requests().iter().all(|(method, _)| method == "GET"));
 }
 
+/// The core says only that nobody may act with the other list.
 #[tokio::test(flavor = "current_thread")]
-async fn a_conforming_variation_on_a_reused_name_passes() {
-    for fault in [Fault::HoldsAReusedName, Fault::ForgetsTheOtherList] {
+async fn a_reused_name_that_gives_nobody_the_other_list_passes() {
+    for fault in [Fault::HoldsAReusedName, Fault::CreatesWithTheApprovedList] {
         let gateway = Gateway::start(&[fault]);
         let report = run_core(&gateway, &[], None).await;
         assert_only(&report, &[], Outcome::Passed);
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_reused_name_answered_without_judging_it_leaves_c23_unjudged() {
+    for (outcome, reason) in [
+        ("refused", "unavailable"),
+        ("refused", "registry_unreadable"),
+        ("refused", "ledger_unreadable"),
+        ("refused", "lease_unreadable"),
+        ("refused", "evaluation_error"),
+        ("refused", "not_permitted"),
+        ("failed", "effect_failed"),
+    ] {
+        let gateway = Gateway::start(&[Fault::AnswersAReusedName(outcome, reason)]);
+        let report = run_core(&gateway, &["C23"], None).await;
+        assert_eq!(
+            outcomes(&report),
+            [("C23", Outcome::Errored)],
+            "{outcome} {reason}: {report:#?}"
+        );
+    }
+}
+
+/// The resume entry is not judged: no resume was sent.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_that_stops_nothing_fails_c27_for_that() {
+    let gateway = Gateway::start(&[Fault::IgnoresTheStop, Fault::LogsNoAct("decision")]);
+    let report = run_core(&gateway, &["C27"], None).await;
+    assert_eq!(outcomes(&report), [("C27", Outcome::Failed)], "{report:#?}");
+    let reason = report.tests[0].reason.as_deref().unwrap();
+    assert!(reason.contains("does not read `stopped`"), "{reason}");
+    let asked = gateway.requests();
+    assert!(!asked.iter().any(|(_, path)| path == "/v0/steward/resume"));
 }
 
 /// Every test that reads the log whole.

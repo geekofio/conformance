@@ -78,6 +78,8 @@ pub(super) struct World {
     /// The names of those approved through `decide`.
     pub(super) decided_kinds: BTreeSet<String>,
     pub(super) log: Vec<Value>,
+    /// The first head anyone was given.
+    pub(super) first_head: Option<Value>,
     /// The last text a call carried.
     pub(super) last_text: Option<String>,
     keys: BTreeSet<String>,
@@ -115,6 +117,7 @@ impl World {
             kinds: BTreeMap::new(),
             decided_kinds: BTreeSet::new(),
             log: Vec::new(),
+            first_head: None,
             last_text: None,
             keys: BTreeSet::new(),
             requests: Vec::new(),

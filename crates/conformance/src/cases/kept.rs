@@ -110,9 +110,10 @@ async fn fingerprint_checks(context: &Context<'_>, fixture: &Fixture) -> Result<
         return Err(context.failed("after calls, the fingerprint covers no entry"));
     }
     more_calls(context, &fixture.a).await?;
+    let grown = audit::expect_head_grown(context, &kept).await;
     let sound = audit::expect_sound(context, &kept).await;
     let mismatch = audit::expect_mismatch(context, &changed(&kept)).await;
-    sound.and(mismatch)
+    grown.and(sound).and(mismatch)
 }
 
 under_a_lease!(c28, text_not_logged);

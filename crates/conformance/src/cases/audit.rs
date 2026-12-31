@@ -121,12 +121,17 @@ fn head_of(response: &Response<'_>) -> Result<Head, Stop> {
     Ok(head)
 }
 
-pub(crate) async fn read_head(context: &Context<'_>) -> Result<Head, Stop> {
+async fn head_response<'c>(context: &'c Context<'_>) -> Result<(Response<'c>, Head), Stop> {
     let role = Role::LeaseHolder;
     let path = "/v0/steward/audit/head";
     let response = person(context, role, Method::GET, path, None).await?;
     response.expect_listed(200)?;
-    head_of(&response)
+    let head = head_of(&response)?;
+    Ok((response, head))
+}
+
+pub(crate) async fn read_head(context: &Context<'_>) -> Result<Head, Stop> {
+    head_response(context).await.map(|(_, head)| head)
 }
 
 /// `verifyAuditLog`, which takes no key.
@@ -141,15 +146,29 @@ async fn verify<'c>(context: &'c Context<'_>, from: &Head) -> Result<Response<'c
         .await
 }
 
-/// Fails unless the log checks against `from`.
+/// Fails unless `now`, the head after more logged calls, has moved on from `kept`.
+fn expect_grown(response: &Response<'_>, kept: &Head, now: &Head) -> Result<(), Stop> {
+    if now.count <= kept.count {
+        Err(response.fail("after more calls, the head's count has not grown"))
+    } else if now.hash == kept.hash {
+        Err(response.fail("the head's count has grown and its hash has not changed"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Fails unless the head as read has moved on from `kept`.
+pub(crate) async fn expect_head_grown(context: &Context<'_>, kept: &Head) -> Result<(), Stop> {
+    let (response, head) = head_response(context).await?;
+    expect_grown(&response, kept, &head)
+}
+
+/// Fails unless the log checks against `from`, read before the latest calls.
 pub(crate) async fn expect_sound(context: &Context<'_>, from: &Head) -> Result<(), Stop> {
     let response = verify(context, from).await?;
     response.expect_listed(200)?;
     let head = head_of(&response)?;
-    if head.count < from.count || (head.count == from.count && head.hash != from.hash) {
-        return Err(response.fail("the check passes and gives a head without the one kept"));
-    }
-    Ok(())
+    expect_grown(&response, from, &head)
 }
 
 /// Fails if the log checks against `from`.

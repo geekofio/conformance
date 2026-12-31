@@ -111,8 +111,17 @@ pub enum Fault {
     ReplacesAKindsList,
     /// Conforming: it waits for a person.
     HoldsAReusedName,
-    /// Conforming: the subordinate gets the approved list.
-    ForgetsTheOtherList,
+    /// `done`, and the subordinate gets the approved list.
+    // It contradicts the interface, which refuses the name; the interface list is to judge that.
+    CreatesWithTheApprovedList,
+    /// An approved name with another list is answered with this outcome and reason.
+    AnswersAReusedName(&'static str, &'static str),
+    /// `stop` answers 200 to anyone and stops nothing.
+    IgnoresTheStop,
+    /// The head, as read and as `verify` gives it, stays as it was first given.
+    FreezesTheHead,
+    /// The head's count grows and its hash stays as it was first given.
+    KeepsTheFirstHash,
     /// No entry for a call with this decision.
     LogsNoCall(&'static str),
     EntryLacks(Lack),

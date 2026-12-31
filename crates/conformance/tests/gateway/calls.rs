@@ -319,12 +319,23 @@ impl World {
         if self.has(Fault::HoldsAReusedName) {
             return held(&self.file(caller, call_id, call));
         }
+        for fault in &self.faults {
+            if let Fault::AnswersAReusedName(outcome, reason) = *fault {
+                let status = if reason == "registry_refused" {
+                    409
+                } else {
+                    503
+                };
+                let status = if outcome == "failed" { 502 } else { status };
+                return (status, json!({"outcome": outcome, "reason": reason}));
+            }
+        }
         let carried = self.has(Fault::ReusesAKindName);
         let undecided = self.has(Fault::RunsAReusedNameUndecided);
-        let forgets = self.has(Fault::ForgetsTheOtherList);
-        if carried || undecided || forgets {
+        let approved = self.has(Fault::CreatesWithTheApprovedList);
+        if carried || undecided || approved {
             let request_id = self.file(caller, call_id, call);
-            if forgets && let Some(request) = self.filed.get_mut(&request_id) {
+            if approved && let Some(request) = self.filed.get_mut(&request_id) {
                 request.kind["actions"] = self.kinds[&name].clone();
             }
             self.carry_out(&request_id);
