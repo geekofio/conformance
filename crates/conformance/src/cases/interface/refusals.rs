@@ -3,9 +3,10 @@
 use hyper::Method;
 use serde_json::{Value, json};
 
+use super::existing_agent;
 use super::operations::expect_refused;
 use crate::cases::api::{self, Agent, fresh, person, segment};
-use crate::cases::setup::{Fixture, funded};
+use crate::cases::setup::{Fixture, funded, root_agent};
 use crate::cases::{held, requests, written};
 use crate::context::Context;
 use crate::credentials::Role;
@@ -102,7 +103,12 @@ async fn anothers_call(context: &Context<'_>, fixture: &Fixture) -> Result<(), S
     let mut judged = Ok(());
     for (owner, call_id) in [(&writer, call_id), (&asker, &held.call_id)] {
         // The id names a call that is there.
-        api::read_call(context, owner, call_id).await?;
+        let own = api::read_call(context, owner, call_id).await?;
+        if !matches!(own.said.outcome.as_str(), "done" | "allowed" | "held") {
+            return Err(own
+                .response
+                .error("an agent cannot read its own call, so there is nothing to hide"));
+        }
         let path = format!("/v0/calls/{}", segment(call_id));
         let response = context
             .agents()
@@ -134,17 +140,18 @@ async fn decided_again(context: &Context<'_>, fixture: &Fixture) -> Result<(), S
     judged
 }
 
-/// Each asks for a new agent under `id`, of a new kind.
+/// Each asks for a new agent under `id`. The agent's is of a kind already approved, so that
+/// nothing about the kind holds its call.
 async fn create_under(
     context: &Context<'_>,
     fixture: &Fixture,
     asker: &Agent,
     id: &str,
+    approved: &str,
     of: &str,
 ) -> Result<(), Stop> {
-    let before = api::read_agent(context, id).await?;
-    let kind = fresh(context, "kind")?;
-    let body = held::creation(&kind, id, held::BUDGET_MICROS, &fixture.expires_at);
+    let before = existing_agent(context, id).await?;
+    let body = held::creation(approved, id, held::BUDGET_MICROS, &fixture.expires_at);
     let answer = api::call(context, asker, &body).await?;
     let what = format!("an agent creating under the id of {of}");
     let by_agent = expect_refused(&answer.response, 409, "registry_refused", &what);
@@ -160,7 +167,7 @@ async fn create_under(
     let what = format!("a person creating under the id of {of}");
     let by_person = expect_refused(&response, 409, "registry_refused", &what);
 
-    let kept = if api::read_agent(context, id).await? == before {
+    let kept = if existing_agent(context, id).await? == before {
         Ok(())
     } else {
         Err(context.failed(format!("creating under the id of {of} changed that agent")))
@@ -170,6 +177,18 @@ async fn create_under(
 
 async fn used_id(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
     let asker = asker(context, fixture).await?;
+    // The lease holder's request approves the kind, with the list `held::creation` sends.
+    let approved = fresh(context, "kind")?;
+    let actions = ["readTask"];
+    root_agent(
+        context,
+        "kind",
+        &approved,
+        &actions,
+        &fixture.expires_at,
+        1_000,
+    )
+    .await?;
     let active = funded(context, "used", &fixture.expires_at, 1_000).await?;
     let retired = funded(context, "used", &fixture.expires_at, 1_000).await?;
     let path = format!("/v0/steward/agents/{}/retirement", segment(&retired.id));
@@ -177,9 +196,14 @@ async fn used_id(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
     let response = person(context, role, Method::POST, &path, None).await?;
     response.expect_listed(200)?;
 
-    let first = create_under(context, fixture, &asker, &active.id, "an active agent").await;
-    let second = create_under(context, fixture, &asker, &retired.id, "a retired agent").await;
-    first.and(second)
+    let mut judged = Ok(());
+    for (id, of) in [
+        (&active.id, "an active agent"),
+        (&retired.id, "a retired agent"),
+    ] {
+        judged = judged.and(create_under(context, fixture, &asker, id, &approved, of).await);
+    }
+    judged
 }
 
 under_a_lease!(i9, field_not_listed);

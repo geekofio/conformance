@@ -3,6 +3,7 @@
 use hyper::Method;
 use serde_json::{Value, json};
 
+use super::existing_agent;
 use super::operations::{Targets, expect_refused, send, steward};
 use crate::cases::api::{self, Agent, fresh, segment};
 use crate::cases::setup::{Fixture, funded};
@@ -88,28 +89,40 @@ async fn no_token(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> 
 /// What a person's operation could have changed.
 #[derive(PartialEq)]
 struct State {
-    lease: (String, Option<String>, bool),
-    cap: Value,
+    lease: (String, String, Option<String>),
+    cap: u64,
     agents: Vec<(String, String)>,
-    named: [Option<Value>; 2],
+    named: [Value; 2],
 }
 
 async fn state(context: &Context<'_>, named: [&str; 2]) -> Result<State, Stop> {
     let lease = api::read_lease(context).await?;
     let cap: Value = api::read(context, "/v0/steward/spending-cap").await?;
+    let Some(expires_at) = lease.expires_at else {
+        return Err(context.failed("a current lease gives no `expiresAt`"));
+    };
+    let Some(cap) = cap["capMicros"].as_u64() else {
+        return Err(context.failed("`readSpendingCap` gives no `capMicros` for the cap set"));
+    };
     let mut agents: Vec<(String, String)> = lists::list_agents(context)
         .await?
         .into_iter()
         .map(|agent| (agent.id, agent.status))
         .collect();
     agents.sort();
+    if !named
+        .iter()
+        .all(|id| agents.iter().any(|(listed, _)| listed == id))
+    {
+        return Err(context.failed("an agent that exists is not listed"));
+    }
     Ok(State {
-        lease: (lease.state, lease.expires_at, lease.stop.is_some()),
-        cap: cap["capMicros"].clone(),
+        lease: (lease.state, expires_at, lease.stop.map(|stop| stop.id)),
+        cap,
         agents,
         named: [
-            api::read_agent(context, named[0]).await?,
-            api::read_agent(context, named[1]).await?,
+            existing_agent(context, named[0]).await?,
+            existing_agent(context, named[1]).await?,
         ],
     })
 }
@@ -131,13 +144,16 @@ async fn agent_token(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
     let named = [target.id.as_str(), held.asker.id.as_str()];
     let before = state(context, named).await?;
     let done = acts(context).await?;
+    if done == 0 {
+        return Err(context.failed("the log lists no act of a person after several"));
+    }
     let targets = Targets {
         agent: target.id.clone(),
         request: held.request_id.clone(),
         digest: digest.clone(),
         // Shorter than what the lease has left, so that a check-in that is taken shows.
         period_seconds: fixture.instance.lease_period_seconds / 2 + 1,
-        cap_micros: before.cap.as_u64().unwrap_or_default().saturating_sub(1),
+        cap_micros: before.cap.saturating_sub(1),
         expires_at: fixture.expires_at.clone(),
     };
 
@@ -165,14 +181,17 @@ async fn agent_token(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
         }
     }
     let waits = held::expect_still_waits(context, &fixture.instance, &held, &digest).await;
-    let read = json!({"action": "readTask", "resource": {"type": "Task", "id": "unwritten"}});
-    let answer = api::call(context, &target, &read).await?;
-    let kept = if answer.refused_as("unauthenticated") {
-        Err(answer
+    let body = write(context)?;
+    let answer = api::call(context, &target, &body).await?;
+    let kept = match answer.said.outcome.as_str() {
+        "done" | "allowed" | "held" => Ok(()),
+        _ if answer.refused_as("unauthenticated") => Err(answer
             .response
-            .fail("operations with an agent's token replaced another agent's token"))
-    } else {
-        Ok(())
+            .fail("operations with an agent's token replaced another agent's token")),
+        _ if answer.unjudged() => Err(answer.response.error("the call was not judged")),
+        _ => Err(answer.response.fail(
+            "after operations with an agent's token, another agent's call was not permitted",
+        )),
     };
     judged.and(waits).and(kept)
 }

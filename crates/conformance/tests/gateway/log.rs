@@ -138,10 +138,17 @@ impl World {
             return;
         }
         let decision = "done";
-        self.append(json!({
+        let mut entry = json!({
             "chain": [], "operatorAct": act, "resource": {"type": resource_type, "id": id},
             "context": {}, "decision": decision,
-        }));
+        });
+        // The decision on an agent's request carries the call's id.
+        if act == "decision"
+            && let Some(request) = self.filed.get(id)
+        {
+            entry["callId"] = json!(request.call_id);
+        }
+        self.append(entry);
     }
 
     /// The text a fault puts in a flagged attempt.
@@ -175,6 +182,19 @@ impl World {
 
     pub(super) fn entries_page(&self, query: Option<&str>) -> Reply {
         let mut listed = self.listed();
+        if self.has(Fault::Slips(Slip::LosesTheResultsCallId)) {
+            let decided: Vec<Value> = listed
+                .iter()
+                .filter(|entry| entry["operatorAct"] == "decision")
+                .map(|entry| entry["callId"].clone())
+                .collect();
+            for entry in &mut listed {
+                let result = entry["decision"] == "done" && entry.get("action").is_some();
+                if result && decided.contains(&entry["callId"]) {
+                    entry.as_object_mut().unwrap().remove("callId");
+                }
+            }
+        }
         let parameter = |name: &str| {
             let pairs = query.unwrap_or_default().split('&');
             let mut pairs = pairs.filter_map(|pair| pair.split_once('='));

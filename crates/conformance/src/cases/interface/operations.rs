@@ -159,13 +159,13 @@ pub(super) async fn send<'c>(
 }
 
 /// The reason, if the answer is a refusal.
-fn reason_of(response: &Response<'_>) -> Option<String> {
+pub(super) fn reason_of(response: &Response<'_>) -> Option<String> {
     object::<Said>(response.body())
         .filter(|said| said.outcome == "refused")
         .and_then(|said| said.reason)
 }
 
-pub(super) fn refused_with(response: &Response<'_>, status: u16, reason: &str) -> bool {
+fn refused_with(response: &Response<'_>, status: u16, reason: &str) -> bool {
     response.status == status && reason_of(response).as_deref() == Some(reason)
 }
 

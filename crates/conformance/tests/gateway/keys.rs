@@ -63,7 +63,19 @@ impl World {
         if arrived.path.ends_with("/credential") {
             return Err(refused(409, "conflict"));
         }
-        let slip = if arrived.path == "/v0/calls" {
+        let calls = arrived.path == "/v0/calls";
+        if calls && self.is_funding(arrived) && self.slips(Slip::FilesACallForEachCopy) {
+            return Ok(());
+        }
+        if !answered && self.is_funding(arrived) {
+            if self.slips(Slip::AnswersCopiesInFlightUnavailable) {
+                return Err(refused(503, "unavailable"));
+            }
+            if self.slips(Slip::AnswersCopiesInFlightWithAConflict) {
+                return Err(refused(409, "conflict"));
+            }
+        }
+        let slip = if calls {
             Slip::FundsSubordinateCopiesInFlight
         } else {
             Slip::FundsAgentCopiesInFlight
@@ -110,6 +122,9 @@ impl World {
             }
             _ => (status, body),
         };
+        if call["action"] == "writeTask" && self.slips(Slip::AnswersARepeatWithAnotherResult) {
+            body["result"]["version"] = json!(99);
+        }
         if call["action"] == "writeTask" && self.slips(Slip::AnswersARepeatAnew) {
             body["callId"] = json!(self.next("call"));
         }
@@ -130,8 +145,14 @@ impl World {
 
     /// Whether the answer is to be held back, so that copies sent at once arrive before it.
     pub(super) fn slow(&self, arrived: &Arrived) -> bool {
-        let slips = self.slips(Slip::FundsSubordinateCopiesInFlight)
-            || self.slips(Slip::FundsAgentCopiesInFlight);
+        let slips = [
+            Slip::FundsSubordinateCopiesInFlight,
+            Slip::FundsAgentCopiesInFlight,
+            Slip::AnswersCopiesInFlightUnavailable,
+            Slip::AnswersCopiesInFlightWithAConflict,
+        ]
+        .into_iter()
+        .any(|slip| self.slips(slip));
         slips && arrived.key.is_some() && self.is_funding(arrived)
     }
 }

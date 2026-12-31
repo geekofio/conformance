@@ -8,8 +8,8 @@ mod gateway;
 use std::time::Duration;
 
 use gateway::harness::{config, outcomes};
-use gateway::{Fault, Gateway, Slip};
-use geekofio_conformance::{List, Outcome, Registry, Report, Status, run};
+use gateway::{Fault, Funding, Gateway, Op, Slip};
+use geekofio_conformance::{Credentials, List, Outcome, Registry, Report, Status, run};
 
 async fn report(gateway: &Gateway, lists: &[List], filter: &[&str]) -> Report {
     let mut config = config(gateway, filter, None);
@@ -41,22 +41,22 @@ fn came_to(report: &Report) -> Vec<(String, Outcome)> {
 
 /// `id` fails against the slip, and `reason` says which check caught it. It runs alone: a whole
 /// list to every slip would use up this machine's ports.
-async fn caught(slip: Fault, id: &str, reason: &str, split: bool) {
+async fn caught(slips: &[Fault], id: &str, reason: &str, split: bool) {
     let gateway = if split {
-        Gateway::start_split(&[slip])
+        Gateway::start_split(slips)
     } else {
-        Gateway::start(&[slip])
+        Gateway::start(slips)
     };
     let report = report(&gateway, &[List::Interface], &[id]).await;
     assert_eq!(
         outcomes(&report),
         [(id, Outcome::Failed)],
-        "{slip:?}: {report:#?}"
+        "{slips:?}: {report:#?}"
     );
     assert_eq!(report.exit_code(), 1);
     assert!(!report.conforms);
     let given = report.tests[0].reason.as_deref().unwrap();
-    assert!(given.contains(reason), "{slip:?}: {given}");
+    assert!(given.contains(reason), "{slips:?}: {given}");
     assert_eq!(gateway.lease_state(), "current");
 }
 
@@ -64,7 +64,7 @@ macro_rules! slips {
     ($($name:ident: $slip:expr => $id:literal, $reason:literal;)*) => {$(
         #[tokio::test(flavor = "current_thread")]
         async fn $name() {
-            caught(Fault::Slips($slip), $id, $reason, false).await;
+            caught(&[Fault::Slips($slip)], $id, $reason, false).await;
         }
     )*};
 }
@@ -79,9 +79,13 @@ slips! {
     answers_another_request_as_the_first:
         Slip::AnswersAUsedKeyAsTheFirst => "I2", "was answered 200";
     funds_a_subordinate_for_each_copy_in_flight:
-        Slip::FundsSubordinateCopiesInFlight => "I3", "did not change the budget once";
+        Slip::FundsSubordinateCopiesInFlight => "I3", "different calls or requests";
     funds_a_top_level_agent_for_each_copy_in_flight:
         Slip::FundsAgentCopiesInFlight => "I3", "did not change the budget once";
+    answers_a_repeat_with_another_result:
+        Slip::AnswersARepeatWithAnotherResult => "I1", "does not come back with its result";
+    refuses_a_copy_in_flight:
+        Slip::AnswersCopiesInFlightWithAConflict => "I3", "was refused";
     answers_a_carried_out_call_as_held:
         Slip::AnswersHeldAgain => "I4", "sent again under its key is `held`";
     charges_again_for_a_carried_out_call:
@@ -100,6 +104,20 @@ slips! {
         Slip::ActsThenRefusesAnAgent("stop") => "I6", "changed the lease";
     sets_the_cap_for_an_agent_it_refuses:
         Slip::ActsThenRefusesAnAgent("spending-cap") => "I6", "changed the spending cap";
+    funds_a_top_level_agent_for_an_agent_it_refuses:
+        Slip::ActsThenRefusesAnAgent("/funding") => "I6", "changed an agent";
+    creates_an_agent_for_an_agent_it_refuses:
+        Slip::ActsThenRefusesAnAgent("agents") => "I6", "changed the list of agents";
+    replaces_a_token_for_an_agent_it_refuses:
+        Slip::ActsThenRefusesAnAgent("/credential") => "I6", "replaced another agent's token";
+    logs_an_act_it_refused_an_agent:
+        Slip::LogsAnActItRefusedAnAgent => "I6", "changed what the log holds of acts";
+    ends_a_request_for_an_agent_it_refuses:
+        Slip::EndsTheRequestForAnAgent => "I6", "the request was to wait";
+    gives_no_cap:
+        Slip::OmitsTheCap => "I6", "gives no `capMicros`";
+    loses_the_call_id_of_a_result:
+        Slip::LosesTheResultsCallId => "I17", "says `done`";
     calls_a_role_unauthenticated:
         Slip::CallsARoleUnauthenticated => "I7", "was answered 401 `unauthenticated`";
     ignores_a_field_not_listed:
@@ -129,43 +147,73 @@ slips! {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn files_a_request_for_each_copy_of_a_funding() {
+    let faults = [
+        Fault::Holds("fundSubordinate"),
+        Fault::Slips(Slip::FilesACallForEachCopy),
+    ];
+    caught(&faults, "I3", "different calls or requests", false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn says_a_funding_is_done_and_moves_nothing() {
+    let fault = Fault::Funds(Funding::MovesNothing);
+    caught(&[fault], "I3", "did not change the budget once", false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn funds_without_drawing_on_the_parent() {
+    let fault = Fault::Funds(Funding::CreatesMoney);
+    caught(&[fault], "I3", "did not draw on the parent once", false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn verifies_from_a_changed_head() {
-    caught(Fault::VerifiesAnything, "I16", "was answered 200", false).await;
+    caught(&[Fault::VerifiesAnything], "I16", "was answered 200", false).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn calls_a_changed_head_a_conflict() {
     let reason = "was answered 409 `conflict`";
-    caught(Fault::CallsAMismatchAConflict, "I16", reason, false).await;
+    caught(&[Fault::CallsAMismatchAConflict], "I16", reason, false).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn serves_a_persons_path_at_the_agents_url() {
     let slip = Fault::Slips(Slip::ServesStewardToAgents);
-    caught(slip, "I8", "at the agents' base URL", true).await;
+    caught(&[slip], "I8", "at the agents' base URL", true).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_gateway_that_does_what_the_lists_say_conforms() {
-    let lists = [List::Core, List::Interface];
     for split in [false, true] {
         let gateway = if split {
             Gateway::start_split(&[])
         } else {
             Gateway::start(&[])
         };
+        // With the reference list too, which the suite has no test of.
+        let mut lists = vec![List::Core, List::Interface];
+        if split {
+            lists.push(List::Reference);
+        }
         let report = report(&gateway, &lists, &[]).await;
         let interface: Vec<_> = came_to(&report).split_off(40);
         assert_eq!(interface, expected(split), "{report:#?}");
         assert!(report.conforms, "{report:#?}");
-        assert_eq!(report.exit_code(), 0);
+        assert_eq!(report.exit_code(), if split { 2 } else { 0 });
         let undriven = if split { 7 } else { 8 };
         assert_eq!(report.not_drivable, undriven);
+        let text = report.to_text();
         let line = format!(
             "the gateway conforms: every core and interface test the suite can drive passed; \
              {undriven} cannot be driven, so they are not checked\n"
         );
-        assert!(report.to_text().contains(&line), "{}", report.to_text());
+        assert!(text.contains(&line), "{text}");
+        let empty = "nothing was checked in: reference\n\
+                     the reference list has no tests in this suite\n";
+        assert_eq!(text.contains(empty), split, "{text}");
+        assert!(!text.contains("does not conform"), "{text}");
     }
 }
 
@@ -178,6 +226,7 @@ async fn a_conforming_gateway_may_hold_or_delay_what_it_permits() {
         &[Fault::AnswersAllowed("writeTask")],
         &[Fault::AnswersAllowed("fundSubordinate")],
         &[Fault::OmitsCallIdWhenRefused],
+        &[Fault::Slips(Slip::AnswersCopiesInFlightUnavailable)],
         &[Fault::ReservesWhileHeld],
         &[Fault::RewritesAgents],
     ] {
@@ -187,10 +236,8 @@ async fn a_conforming_gateway_may_hold_or_delay_what_it_permits() {
     }
 }
 
-/// A run of less than both lists, or of a gateway that fails or has not built one test, never
-/// says `conforms`.
 #[tokio::test(flavor = "current_thread")]
-async fn only_both_lists_passed_whole_conform() {
+async fn a_run_of_less_than_both_lists_does_not_say_conforms() {
     let gateway = Gateway::start(&[]);
     for (lists, filter) in [
         (&[List::Core][..], &[][..]),
@@ -199,15 +246,71 @@ async fn only_both_lists_passed_whole_conform() {
     ] {
         let report = report(&gateway, lists, filter).await;
         assert!(!report.conforms, "{lists:?} {filter:?}");
-        assert!(!report.to_text().contains("conforms"));
+        let text = report.to_text();
+        assert!(
+            text.contains("cannot say whether the gateway conforms"),
+            "{text}"
+        );
     }
-    let lists = [List::Core, List::Interface];
-    // One failed test, and then a gateway that has built nothing.
-    for fault in [Fault::Slips(Slip::BreaksTheChain), Fault::NothingBuilt] {
-        let gateway = Gateway::start(&[fault]);
-        let report = report(&gateway, &lists, &[]).await;
-        assert!(!report.conforms, "{fault:?}");
-        assert_ne!(report.exit_code(), 0);
+}
+
+/// Both lists run whole, and the line that says how many tests stand in the way.
+async fn blocked(faults: &[Fault], role_holder: bool) -> Report {
+    let gateway = Gateway::start(faults);
+    let mut config = config(&gateway, &[], None);
+    config.lists = vec![List::Core, List::Interface];
+    if !role_holder {
+        let spec = ["lease-holder=LEASE".to_owned()];
+        let token = |_: &str| Some(gateway::LEASE_HOLDER_TOKEN.to_owned());
+        config.credentials = Credentials::from_specs(&spec, token).unwrap();
+    }
+    let report = run(&Registry::standard().unwrap(), &config).await.unwrap();
+    assert!(!report.conforms, "{faults:?}: {report:#?}");
+    assert_ne!(report.exit_code(), 0);
+    let text = report.to_text();
+    assert!(text.contains("the gateway does not conform: "), "{text}");
+    report
+}
+
+fn not_passed(report: &Report) -> Vec<(&str, Outcome)> {
+    let blocks = |(id, outcome): &(&str, Outcome)| {
+        *outcome != Outcome::Passed
+            && !["C25", "C36", "C37", "C39", "C40"].contains(id)
+            && !["I8", "I18", "I19"].contains(id)
+    };
+    outcomes(report).into_iter().filter(blocks).collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn one_failed_test_does_not_conform() {
+    let report = blocked(&[Fault::Slips(Slip::BreaksTheChain)], true).await;
+    assert_eq!(not_passed(&report), [("I15", Outcome::Failed)]);
+    assert!(report.to_text().contains("conform: 1 test blocks it\n"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn errored_tests_alone_do_not_conform() {
+    // Only core tests read the published numbers after the cap is set.
+    let report = blocked(&[Fault::ServerError(Op::Published)], true).await;
+    let blocking = not_passed(&report);
+    assert!(!blocking.is_empty());
+    let errored = blocking
+        .iter()
+        .all(|(_, outcome)| *outcome == Outcome::Errored);
+    assert!(errored, "{blocking:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_missing_credential_does_not_conform() {
+    let report = blocked(&[], false).await;
+    let not_run = [("C7", Outcome::NotRun), ("I7", Outcome::NotRun)];
+    assert_eq!(not_passed(&report), not_run);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_gateway_that_is_no_test_instance_or_has_built_nothing_does_not_conform() {
+    for fault in [Fault::NotATestInstance, Fault::NothingBuilt] {
+        blocked(&[fault], true).await;
     }
 }
 

@@ -1,12 +1,13 @@
 //! I1 to I4: a request sent again under its key.
 
+use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
 use std::task::Poll;
 
 use hyper::Method;
 use serde_json::{Value, json};
 
-use super::operations::{expect_refused, refused_with};
+use super::operations::{expect_refused, reason_of};
 use crate::cases::api::{self, Agent, Answer, Budget, fresh};
 use crate::cases::setup::{Fixture, funded};
 use crate::cases::{held, requests, written};
@@ -14,7 +15,8 @@ use crate::context::Context;
 use crate::credentials::Role;
 use crate::model::Stop;
 
-const PARENT_MICROS: u64 = 300_000;
+/// Room for every copy, so that a gateway that carries each out is seen to.
+const PARENT_MICROS: u64 = 700_000;
 const SUBORDINATE_MICROS: u64 = 100_000;
 const FUNDING_MICROS: u64 = 70_001;
 const TOP_LEVEL_MICROS: u64 = 1_000;
@@ -71,6 +73,10 @@ async fn done_again(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop
     let earlier = write(&task, "the first text");
     let first = held::carried_keyed(context, &fixture.instance, &writer, &earlier, &key).await?;
     first.expect_done("a write was not carried out")?;
+    let version = first.said.result.as_ref().map(|result| &result["version"]);
+    if !version.is_some_and(Value::is_u64) {
+        return Err(first.response.fail("a `done` write gives no version"));
+    }
     // A second write of the first text would cover this one.
     let later = write(&task, "the second text");
     held::carried(context, &fixture.instance, &writer, &later)
@@ -138,6 +144,7 @@ async fn together<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
 
 const CONFLICT: &str = "a copy of a request was answered `idempotency_conflict`, which is for a \
     different request";
+const REFUSED: &str = "a copy of a funding within budget was refused";
 
 /// Fails unless the budget is `before` with the funding added once.
 fn funded_once(context: &Context<'_>, before: &Budget, after: &Budget) -> Result<(), Stop> {
@@ -169,30 +176,59 @@ async fn subordinate_funded(context: &Context<'_>, fixture: &Fixture) -> Result<
         .collect();
 
     let mut judged = Ok(());
-    let mut taken = None;
+    let mut calls = BTreeSet::new();
+    let mut requests = BTreeSet::new();
     for answer in together(copies).await {
         let answer = answer?;
-        if answer.refused_as("idempotency_conflict") {
-            judged = Err(answer.response.fail(CONFLICT));
-        } else if matches!(answer.said.outcome.as_str(), "done" | "allowed" | "held") {
-            taken = Some(answer);
-        } else {
+        let said = &answer.said;
+        // Said of a copy whose first is still in flight, and says nothing of the budget.
+        if answer.refused_as("unavailable") {
+            continue;
+        }
+        if said.outcome == "refused" {
+            let why = if answer.refused_as("idempotency_conflict") {
+                CONFLICT
+            } else {
+                REFUSED
+            };
+            judged = judged.and(Err(answer.response.fail(why)));
+        } else if !matches!(said.outcome.as_str(), "done" | "allowed" | "held") {
             let _ = answer
                 .response
                 .error("a funding within budget was not taken");
+        } else if let Some(call_id) = &said.call_id {
+            calls.insert(call_id.clone());
+            match &said.request_id {
+                Some(request_id) => {
+                    requests.insert(request_id.clone());
+                }
+                None if said.outcome == "held" => {
+                    return Err(answer.response.fail("a held answer lacks its `requestId`"));
+                }
+                None => {}
+            }
+        } else {
+            return Err(answer.response.fail("a taken funding has no `callId`"));
         }
     }
-    let Some(taken) = taken else {
+    if calls.is_empty() {
         return judged.and(Err(context.errored("no copy of the funding was taken")));
-    };
-    if taken.said.outcome != "done" {
-        let Some(call_id) = &taken.said.call_id else {
-            return Err(taken.response.fail("a waiting call has no `callId`"));
-        };
-        if let Some(request_id) = &taken.said.request_id {
-            held::approve(context, request_id).await?;
+    }
+    if calls.len() > 1 || requests.len() > 1 {
+        judged = judged.and(Err(context.failed(
+            "copies of one funding under one key came back as different calls or requests",
+        )));
+    }
+    for request_id in &requests {
+        held::approve(context, request_id).await?;
+    }
+    for call_id in &calls {
+        let ended = held::ended_call(context, &fixture.instance, &parent, call_id).await?;
+        if ended.is_none() {
+            return judged.and(Err(
+                context.failed("a funding did not end within `settleSeconds`")
+            ));
         }
-        held::ended_call(context, &fixture.instance, &parent, call_id).await?;
     }
 
     let after = api::read_budget(context, &id).await?;
@@ -224,15 +260,22 @@ async fn top_level_funded(context: &Context<'_>, fixture: &Fixture) -> Result<()
         .collect();
 
     let mut judged = Ok(());
+    let mut taken = false;
     for response in together(copies).await {
         let response = response?;
-        if refused_with(&response, 409, "idempotency_conflict") {
-            judged = Err(response.fail(CONFLICT));
-        } else if response.status != 200 {
-            let _ = response.error("a funding within the cap was not taken");
+        match reason_of(&response).as_deref() {
+            _ if response.status == 200 => taken = true,
+            Some("unavailable") => {}
+            Some("idempotency_conflict") => judged = judged.and(Err(response.fail(CONFLICT))),
+            Some(_) => judged = judged.and(Err(response.fail(REFUSED))),
+            None => {
+                let _ = response.error("a funding within the cap was not taken");
+            }
         }
     }
-    // Any answer that was not a 200 is recorded, and a budget that moved wrongly still fails.
+    if !taken {
+        return judged.and(Err(context.errored("no copy of the funding was taken")));
+    }
     let after = api::read_budget(context, &agent.id).await?;
     judged.and(funded_once(context, &before, &after))
 }
@@ -261,6 +304,16 @@ async fn held_again(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop
         return Err(context.errored("the approved call did not end, so it was not sent again"));
     };
     ended.expect_done("the approved call was not carried out")?;
+    let made = ended
+        .said
+        .result
+        .as_ref()
+        .map(|result| &result["agent"]["id"]);
+    if made.and_then(Value::as_str) != Some(held.subordinate.as_str()) {
+        return Err(ended
+            .response
+            .fail("the result of the approved call does not give its agent"));
+    }
     let before = api::read_budget(context, &asker.id).await?;
 
     let repeat = api::keyed_call(context, &asker, &held.sent, Some(&key)).await?;

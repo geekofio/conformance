@@ -35,7 +35,10 @@ async fn long_note(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop>
         Err(context.failed("after a stop with a long note, the lease does not read `stopped`"))
     };
     let answer = api::call(context, &writer, &write(context)?).await?;
-    taken.and(stopped).and(answer.expect_nothing_done())
+    let what = "a call after a stop with a long note";
+    taken
+        .and(stopped)
+        .and(expect_refused(&answer.response, 403, "stopped", what))
 }
 
 /// A call that was carried out, so that the log has entries in a row.
@@ -131,7 +134,13 @@ async fn listed_by_call(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
                 context.failed("an entry listed by a call id does not hold that call id")
             ));
         }
-        if !entries.iter().any(|entry| entry["decision"] == decision) {
+        // A person's decision is no word on what became of the call.
+        let says = |entry: &Value| {
+            entry["decision"] == decision
+                && entry["action"].is_string()
+                && entry.get("operatorAct").is_none()
+        };
+        if !entries.iter().any(says) {
             judged = judged.and(Err(context.failed(format!(
                 "no entry listed by a call id says `{decision}`, which the call came to"
             ))));

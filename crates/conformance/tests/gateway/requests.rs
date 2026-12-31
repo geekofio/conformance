@@ -102,6 +102,9 @@ impl World {
             return Err(refused(400, "malformed_request"));
         }
         if by_agent && !self.has_named(Fault::LetsAnAgent, &decision) {
+            if self.has(Fault::Slips(Slip::EndsTheRequestForAnAgent)) {
+                self.refuse(id);
+            }
             if self.has(Fault::CarriesOutAnAgentsApproval) && decision == "approve" {
                 self.carry_out(id);
             }

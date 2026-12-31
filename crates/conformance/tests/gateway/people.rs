@@ -92,6 +92,9 @@ impl World {
             if agent && self.slips_at(Slip::ActsThenRefusesAnAgent, path) {
                 self.route(arrived, path, false);
             }
+            if agent && path.ends_with("/credential") {
+                self.log_a_refused_act(path);
+            }
             return refused(403, "wrong_caller");
         }
         let write = !get && path != "stop" && path != "audit/verify";
@@ -115,9 +118,21 @@ impl World {
                 named @ (Slip::TakesNoTokenOn(at)
                 | Slip::LetsAnAgentOn(at)
                 | Slip::ActsThenRefusesAnAgent(at)),
-            ) => at == path && named == slip(at),
+            ) => {
+                let here = match named {
+                    Slip::ActsThenRefusesAnAgent(_) => path.ends_with(at),
+                    _ => at == path,
+                };
+                here && named == slip(at)
+            }
             _ => false,
         })
+    }
+
+    fn log_a_refused_act(&mut self, path: &str) {
+        if self.has(Fault::Slips(Slip::LogsAnActItRefusedAnAgent)) {
+            self.record_act("credential", "Agent", path);
+        }
     }
 
     fn route(&mut self, arrived: &Arrived, path: &str, agent: bool) -> Reply {
@@ -134,6 +149,10 @@ impl World {
             ("GET", ["requests", id]) => Ok(self.show_request(id)),
             ("POST", ["requests", id, "decision"]) => self.decide_request(id, arrived, agent),
             ("PUT", ["spending-cap"]) => self.set_cap(arrived),
+            ("GET", ["spending-cap"]) if self.has(Fault::Slips(Slip::OmitsTheCap)) => Ok((
+                200,
+                json!({"spentMicros": 0, "month": "2030-06-01T00:00:00Z"}),
+            )),
             ("GET", ["spending-cap"]) => Ok(self.spending()),
             ("GET", ["forbidden-attempts"]) => Ok(self.attempts_page(query)),
             ("GET", ["agents"]) => Ok(self.agents_page(query)),

@@ -39,7 +39,7 @@ pub(crate) struct Lease {
 
 #[derive(Deserialize)]
 pub(crate) struct Stopped {
-    id: String,
+    pub(crate) id: String,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]

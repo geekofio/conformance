@@ -405,10 +405,12 @@ impl World {
             return reply;
         }
         let id = call["resource"]["id"].as_str().unwrap_or_default();
-        if self.agents.contains_key(id) && !self.has(Fault::Slips(Slip::ReusesASubordinatesId)) {
+        let name = call["kind"]["name"].as_str().unwrap_or_default();
+        // A call of a new kind is held before anything looks at the id.
+        let used = self.kinds.contains_key(name) && self.agents.contains_key(id);
+        if used && !self.has(Fault::Slips(Slip::ReusesASubordinatesId)) {
             return refused(409, "registry_refused");
         }
-        let name = call["kind"]["name"].as_str().unwrap_or_default();
         if self.has(Fault::Draws(Draws::OnlyWhenHeld)) && self.kinds.contains_key(name) {
             let request_id = self.file(caller, call_id, call);
             self.carry_out(&request_id);

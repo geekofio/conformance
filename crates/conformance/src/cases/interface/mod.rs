@@ -6,9 +6,25 @@ mod record;
 mod refusals;
 mod retries;
 
-use super::{BOTH, LEASE_HOLDER, stubs};
+use serde_json::Value;
+
+use super::{BOTH, LEASE_HOLDER, api, stubs};
+use crate::context::Context;
 use crate::credentials::Role;
-use crate::model::{Effect, List, Phase, Status, Test, TestFn};
+use crate::model::{Effect, List, Phase, Status, Stop, Test, TestFn};
+
+/// `readAgent` of an agent that is there, so that two reads of nothing cannot pass for no change.
+async fn existing_agent(context: &Context<'_>, id: &str) -> Result<Value, Stop> {
+    let Some(agent) = api::read_agent(context, id).await? else {
+        return Err(context.failed("an agent that exists reads as `not_found`"));
+    };
+    let numbers = ["budgetMicros", "remainingMicros"];
+    if agent["status"].is_string() && numbers.iter().all(|name| agent[*name].is_u64()) {
+        Ok(agent)
+    } else {
+        Err(context.failed("`readAgent` gives an agent without its status or its budget"))
+    }
+}
 
 fn case(id: &'static str, basis: &'static str, title: &'static str, body: TestFn) -> Test {
     with(id, basis, title, LEASE_HOLDER, Status::Implemented(body))
