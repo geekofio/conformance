@@ -19,12 +19,22 @@ fn operation(arrived: &Arrived) -> Option<Op> {
         Some(Op::ListAgents)
     } else if get && path.starts_with("/v0/steward/agents/") {
         Some(Op::ReadAgent)
+    } else if path.ends_with("/retirement") {
+        Some(Op::Retirement)
     } else {
-        None
+        match path {
+            "/v0/published" => Some(Op::Published),
+            "/v0/steward/spending-cap" => Some(Op::SetCap),
+            "/v0/steward/audit/entries" => Some(Op::AuditEntries),
+            "/v0/steward/forbidden-attempts" => Some(Op::Attempts),
+            "/v0/steward/audit/head" => Some(Op::AuditHead),
+            "/v0/steward/audit/verify" => Some(Op::Verify),
+            _ => None,
+        }
     }
 }
 
-fn percent(token: &str, upper: bool) -> String {
+pub(super) fn percent(token: &str, upper: bool) -> String {
     let encode = |b: u8| match b {
         b'-' | b'.' | b'_' | b'~' => char::from(b).to_string(),
         b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
@@ -34,7 +44,7 @@ fn percent(token: &str, upper: bool) -> String {
     token.bytes().map(encode).collect()
 }
 
-fn base64(token: &str, url_safe: bool, padded: bool) -> String {
+pub(super) fn base64(token: &str, url_safe: bool, padded: bool) -> String {
     let mut alphabet: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
     alphabet.extend(if url_safe { ['-', '_'] } else { ['+', '/'] });
     let (mut out, mut held, mut bits) = (String::new(), 0u32, 0);
@@ -98,6 +108,8 @@ impl World {
         let action = (arrived.path == "/v0/calls").then(|| asked["action"].as_str());
         let matches = |op: Op| match op {
             Op::Call(name) => action == Some(Some(name)),
+            // The guard reads the published numbers before any cap.
+            Op::Published => self.cap.is_some() && operation(arrived) == Some(op),
             op => operation(arrived) == Some(op),
         };
         for fault in &self.faults {

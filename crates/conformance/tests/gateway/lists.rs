@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::world::{Decision, World, refused};
-use super::{Fault, Reply};
+use super::{Arrived, Fault, Reply};
 
 fn after(query: Option<&str>) -> &str {
     query
@@ -70,27 +70,67 @@ impl World {
         (200, json!({"agents": page, "more": more}))
     }
 
-    /// The kinds of the agents that may act, one to a page.
+    /// The approved kinds, one name to a page.
     pub(super) fn kinds_page(&self, query: Option<&str>) -> Reply {
         let mut kinds: BTreeMap<String, Value> = self
-            .agents
-            .values()
-            .filter(|agent| agent.status == "active")
-            .map(|agent| {
-                let name = agent.kind["name"].as_str().unwrap_or_default();
-                (name.to_owned(), agent.kind.clone())
-            })
+            .kinds
+            .iter()
+            .map(|(name, actions)| (name.clone(), json!({"name": name, "actions": actions})))
             .collect();
-        for name in &self.listed_kinds {
-            kinds.insert(name.clone(), json!({"name": name, "actions": []}));
+        for name in &self.decided_kinds {
+            if self.has(Fault::DoesNotListApprovedKinds) {
+                kinds.remove(name);
+            } else if self.has(Fault::ListsAnApprovedKindWithAnotherList) {
+                kinds.insert(name.clone(), json!({"name": name, "actions": ["readTask"]}));
+            }
+        }
+        if self.has(Fault::ListsKindsBeforeApproval) {
+            for request in self.filed.values() {
+                if request.state == Decision::Pending {
+                    let name = request.kind["name"].as_str().unwrap_or_default();
+                    kinds.insert(name.to_owned(), request.kind.clone());
+                }
+            }
         }
         let after = after(query).to_owned();
-        let mut rest = kinds
-            .into_iter()
-            .filter(|(name, _)| *name > after)
-            .map(|(_, kind)| kind);
-        let page: Vec<Value> = rest.by_ref().take(1).collect();
+        let mut rest = kinds.into_iter().filter(|(name, _)| *name > after);
+        let mut page = Vec::new();
+        if let Some((name, kind)) = rest.next() {
+            if self.has(Fault::ListsAnApprovedKindTwice) && self.decided_kinds.contains(&name) {
+                page.push(kind.clone());
+            }
+            page.push(kind);
+        }
         let more = rest.next().is_some();
         (200, json!({"kinds": page, "more": more}))
+    }
+
+    pub(super) fn published(&self, arrived: &Arrived) -> Reply {
+        let needs = self.has(Fault::PublishedNeedsAToken)
+            || (self.has(Fault::PublishedNeedsATokenWithACap) && self.cap.is_some());
+        if needs && arrived.token.is_none() {
+            return refused(401, "unauthenticated");
+        }
+        let cap = match self.cap {
+            _ if self.has(Fault::NoCapPublished) => None,
+            Some(cap) if self.has(Fault::PublishesAnotherCap) => Some(cap + 1),
+            cap => cap,
+        };
+        let mut body = json!({"approvalThresholdMicros": 25_000_000, "capMicros": cap,
+                              "testInstance": !self.has(Fault::NotATestInstance)});
+        for fault in &self.faults {
+            match *fault {
+                Fault::NoThreshold => {
+                    body.as_object_mut()
+                        .unwrap()
+                        .remove("approvalThresholdMicros");
+                }
+                Fault::ThresholdIs(written) => {
+                    body["approvalThresholdMicros"] = serde_json::from_str(written).unwrap();
+                }
+                _ => {}
+            }
+        }
+        (200, body)
     }
 }

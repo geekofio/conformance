@@ -114,35 +114,37 @@ async fn open<T: DeserializeOwned>(
     response.json()
 }
 
-/// The names `listKinds` gives at one base URL, each answer searched for `tokens`.
+#[derive(Deserialize)]
+pub(crate) struct Kind {
+    pub(crate) name: String,
+    pub(crate) actions: Vec<String>,
+}
+
+/// Every entry `listKinds` gives at one base URL, a repeated one each time, and each answer
+/// searched for `tokens`.
 pub(crate) async fn list_kinds(
     context: &Context<'_>,
     client: &Client<'_, '_>,
     tokens: &[Secret],
-) -> Result<Vec<String>, Stop> {
+) -> Result<Vec<Kind>, Stop> {
     #[derive(Deserialize)]
     struct Page {
         kinds: Vec<Kind>,
         more: bool,
     }
-    #[derive(Deserialize)]
-    struct Kind {
-        name: String,
-    }
-    let mut names: Vec<String> = Vec::new();
+    let mut kinds: Vec<Kind> = Vec::new();
+    let mut seen = HashSet::new();
     let mut path = "/v0/kinds".to_owned();
     for _ in 0..MAX_PAGES {
         let page: Page = open(client, &path, tokens).await?;
         let last = page.kinds.last().map(|kind| kind.name.clone());
         let mut moved = false;
         for kind in page.kinds {
-            if !names.contains(&kind.name) {
-                moved = true;
-                names.push(kind.name);
-            }
+            moved |= seen.insert(kind.name.clone());
+            kinds.push(kind);
         }
         if !page.more {
-            return Ok(names);
+            return Ok(kinds);
         }
         let Some(last) = last.filter(|_| moved) else {
             return Err(context.errored("a page of kinds did not move on"));

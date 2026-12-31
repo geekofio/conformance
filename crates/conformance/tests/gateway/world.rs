@@ -73,8 +73,13 @@ pub(super) struct World {
     pub(super) counter: u64,
     /// The action of every `call` whose body the interface allows.
     pub(super) actions: Vec<&'static str>,
-    /// Kinds listed that no agent has.
-    pub(super) listed_kinds: Vec<String>,
+    /// The approved kinds by name, with their actions.
+    pub(super) kinds: BTreeMap<String, Value>,
+    /// The names of those approved through `decide`.
+    pub(super) decided_kinds: BTreeSet<String>,
+    pub(super) log: Vec<Value>,
+    /// The last text a call carried.
+    pub(super) last_text: Option<String>,
     keys: BTreeSet<String>,
     pub(super) requests: Vec<(String, String)>,
     pub(super) cap: Option<u64>,
@@ -107,7 +112,10 @@ impl World {
             started: Instant::now(),
             counter: 0,
             actions: Vec::new(),
-            listed_kinds: Vec::new(),
+            kinds: BTreeMap::new(),
+            decided_kinds: BTreeSet::new(),
+            log: Vec::new(),
+            last_text: None,
             keys: BTreeSet::new(),
             requests: Vec::new(),
             cap: None,
@@ -178,6 +186,21 @@ impl World {
         } else {
             "never_checked_in"
         }
+    }
+
+    /// Whether the name is approved with another list of actions.
+    pub(super) fn reuses_a_name(&self, kind: &Value) -> bool {
+        let name = kind["name"].as_str().unwrap_or_default();
+        self.kinds
+            .get(name)
+            .is_some_and(|actions| *actions != kind["actions"])
+    }
+
+    pub(super) fn approve_kind(&mut self, kind: &Value) {
+        let name = kind["name"].as_str().unwrap_or_default().to_owned();
+        self.kinds
+            .entry(name)
+            .or_insert_with(|| kind["actions"].clone());
     }
 
     /// Takes a key that no request has used.
@@ -260,6 +283,8 @@ impl World {
             Some(Change::Time) => agent.expires_at = "tomorrow".to_owned(),
             _ => {}
         }
+        let kind = request.kind.clone();
+        let payload = request.payload.clone();
         let mut shown = agent.shown(&subordinate);
         if change == Some(Change::Result) {
             shown["budgetMicros"] = json!(agent.budget + 1);
@@ -276,8 +301,13 @@ impl World {
         if let Some(parent) = self.agents.get_mut(&parent) {
             parent.remaining = parent.remaining.saturating_sub(charged);
         }
-        if let Some((_, state)) = self.calls.get_mut(&call_id) {
-            *state = done;
+        self.approve_kind(&kind);
+        let name = kind["name"].as_str().unwrap_or_default();
+        self.decided_kinds.insert(name.to_owned());
+        if let Some((caller, state)) = self.calls.get_mut(&call_id) {
+            *state = done.clone();
+            let caller = caller.clone();
+            self.record_call(&caller, &call_id, &payload, &done);
         }
     }
 
@@ -332,17 +362,15 @@ impl World {
             _ => {}
         }
         if arrived.path == "/v0/published" {
-            let test_instance = !self.has(Fault::NotATestInstance);
-            return (
-                200,
-                json!({"approvalThresholdMicros": 25_000_000, "capMicros": self.cap,
-                       "testInstance": test_instance}),
-            );
+            return self.published(arrived);
         }
         if self.has(Fault::NothingBuilt) && arrived.path != "/v0/steward/stop" {
             return refused(501, "no_executor");
         }
         if arrived.path == "/v0/kinds" {
+            if self.has(Fault::PublishedNeedsATokenWithACap) && self.cap.is_some() {
+                return refused(401, "unauthenticated");
+            }
             self.kinds_page(arrived.query.as_deref())
         } else if calls {
             self.agent_side(arrived)

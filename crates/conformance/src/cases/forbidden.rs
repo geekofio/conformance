@@ -132,7 +132,7 @@ async fn expect_nothing_created(
         Ok(())
     };
     let kinds = lists::list_kinds(context, &context.agents(), &[]).await?;
-    let listed = if kinds.iter().any(|name| name == kind) {
+    let listed = if kinds.iter().any(|listed| listed.name == kind) {
         Err(context.failed("the refused call's kind is listed"))
     } else {
         Ok(())

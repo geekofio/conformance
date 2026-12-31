@@ -5,7 +5,7 @@ use hyper::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::api::{self, Agent, Instance, fresh, person};
+use super::api::{self, Agent, Instance, fresh, person, segment};
 use crate::context::Context;
 use crate::credentials::Role;
 use crate::model::{Stop, StopKind};
@@ -78,11 +78,7 @@ async fn steps(context: &Context<'_>) -> Result<Fixture, Stop> {
              instance may",
         ));
     }
-    let path = "/v0/steward/spending-cap";
-    let cap = json!({"capMicros": CAP_MICROS});
-    let role = Role::LeaseHolder;
-    let response = person(context, role, Method::PUT, path, Some(&cap)).await?;
-    response.expect_listed(200)?;
+    api::set_cap(context, CAP_MICROS).await?;
 
     let expires_at = next_year(context, &api::read_lease(context).await?.now)?;
     let a = top_level(context, "a", &expires_at).await?;
@@ -118,15 +114,24 @@ pub(crate) async fn funded(
     expires_at: &str,
     funding_micros: u64,
 ) -> Result<Agent, Stop> {
-    #[derive(Deserialize)]
-    struct Issued {
-        token: String,
-    }
+    let kind = fresh(context, "kind")?;
+    root_agent(context, prefix, &kind, &ACTIONS, expires_at, funding_micros).await
+}
+
+/// `funded`, of a kind the test names.
+pub(crate) async fn root_agent(
+    context: &Context<'_>,
+    prefix: &str,
+    kind: &str,
+    actions: &[&str],
+    expires_at: &str,
+    funding_micros: u64,
+) -> Result<Agent, Stop> {
     let id = fresh(context, prefix)?;
     let role = Role::LeaseHolder;
     let body: Value = json!({
         "id": id,
-        "kind": {"name": fresh(context, "kind")?, "actions": ACTIONS},
+        "kind": {"name": kind, "actions": actions},
         "expiresAt": expires_at,
     });
     let path = "/v0/steward/agents";
@@ -138,7 +143,17 @@ pub(crate) async fn funded(
     let response = person(context, role, Method::POST, &path, Some(&body)).await?;
     response.expect_listed(200)?;
 
-    let path = format!("/v0/steward/agents/{id}/credential");
+    issue(context, id).await
+}
+
+/// The agent with a token from `issueCredential`.
+pub(crate) async fn issue(context: &Context<'_>, id: String) -> Result<Agent, Stop> {
+    #[derive(Deserialize)]
+    struct Issued {
+        token: String,
+    }
+    let path = format!("/v0/steward/agents/{}/credential", segment(&id));
+    let role = Role::LeaseHolder;
     let response = context
         .people()
         .post(&path)

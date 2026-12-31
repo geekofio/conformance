@@ -79,7 +79,7 @@ impl World {
         if !may {
             return refused(403, "wrong_caller");
         }
-        let write = arrived.method != "GET" && path != "stop";
+        let write = arrived.method != "GET" && path != "stop" && path != "audit/verify";
         if write && let Err(reply) = self.take_key(arrived) {
             return reply;
         }
@@ -100,9 +100,43 @@ impl World {
             ("GET", ["agents", id]) => Ok(self.read_agent(id)),
             ("POST", ["agents", id, "funding"]) => self.fund(id, arrived),
             ("POST", ["agents", id, "credential"]) => Ok(self.issue(id)),
+            ("POST", ["agents", id, "retirement"]) => Ok(self.retire(id)),
+            ("GET", ["audit", "entries"]) => Ok(self.entries_page(query)),
+            ("GET", ["audit", "head"]) => Ok(self.audit_head()),
+            ("POST", ["audit", "verify"]) => self.verify(arrived),
             _ => Ok(refused(404, "not_found")),
         };
-        reply.unwrap_or_else(|refusal| refusal)
+        let reply = reply.unwrap_or_else(|refusal| refusal);
+        if reply.0 < 300 {
+            self.record_person(&arrived.method, &parts, &reply.1);
+        }
+        reply
+    }
+
+    /// Every act of a person's is in the log, and a read or a check-in is not an act.
+    fn record_person(&mut self, method: &str, parts: &[&str], reply: &Value) {
+        let (act, resource_type, id) = match (method, parts) {
+            ("POST", ["stop"]) => ("stopSystem", "Stop", "system"),
+            ("POST", ["resume"]) => ("resumeSystem", "Stop", "system"),
+            ("POST", ["requests", id, "decision"]) => ("decision", "Agent", *id),
+            ("PUT", ["spending-cap"]) => ("spendingCap", "Stop", "system"),
+            ("POST", ["agents"]) => ("rootAgent", "Agent", reply["id"].as_str().unwrap_or("")),
+            ("POST", ["agents", id, "funding"]) => ("funding", "Agent", *id),
+            ("POST", ["agents", id, "credential"]) => ("credential", "Agent", *id),
+            ("POST", ["agents", id, "retirement"]) => ("retirement", "Agent", *id),
+            _ => return,
+        };
+        self.record_act(act, resource_type, id);
+    }
+
+    fn retire(&mut self, id: &str) -> Reply {
+        let Some(agent) = self.agents.get_mut(id) else {
+            return refused(404, "not_found");
+        };
+        agent.status = "retired";
+        let returned = std::mem::take(&mut agent.remaining);
+        agent.budget = 0;
+        (200, json!({"retired": [id], "returnedMicros": returned}))
     }
 
     fn instance(&self) -> Reply {
@@ -209,9 +243,10 @@ impl World {
             kind,
             expires_at,
         } = body(arrived)?;
-        if self.agents.contains_key(&id) {
+        if self.agents.contains_key(&id) || self.reuses_a_name(&kind) {
             return Err(refused(409, "registry_refused"));
         }
+        self.approve_kind(&kind);
         let agent = Agent {
             kind,
             parent: None,

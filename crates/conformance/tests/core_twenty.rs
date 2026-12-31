@@ -4,7 +4,7 @@ mod common;
 #[macro_use]
 mod gateway;
 
-use gateway::harness::{IDS, assert_only, caught, outcomes, run_core, unjudged};
+use gateway::harness::{IDS, assert_only, caught, outcomes, run_core, unjudged, writing};
 use gateway::{Change, Fault, Form, Gateway, Leak, Op, Part, Place};
 use geekofio_conformance::Outcome;
 
@@ -119,14 +119,14 @@ faults! {
         Fault::ListsAHeldSubordinateAsActive => "C20", "nobody has approved is active";
 }
 
-/// Every test that asks for a held call shows its request, and all but two read the call.
-const SHOWS_A_REQUEST: [&str; 7] = ["C4", "C6", "C15", "C16", "C17", "C18", "C19"];
-const READS_A_CALL: [&str; 7] = ["C4", "C6", "C14", "C16", "C17", "C18", "C19"];
-const READS_AN_AGENT: [&str; 10] = [
-    "C4", "C6", "C9", "C12", "C15", "C16", "C17", "C18", "C19", "C20",
+/// The tests that show a request, read a call, read an agent and ask for a subordinate.
+const SHOWS_A_REQUEST: [&str; 9] = ["C4", "C6", "C15", "C16", "C17", "C18", "C19", "C22", "C27"];
+const READS_A_CALL: [&str; 8] = ["C4", "C6", "C14", "C16", "C17", "C18", "C19", "C22"];
+const READS_AN_AGENT: [&str; 14] = [
+    "C4", "C6", "C9", "C12", "C15", "C16", "C17", "C18", "C19", "C20", "C22", "C23", "C26", "C27",
 ];
-const ASKS_FOR_A_SUBORDINATE: [&str; 10] = [
-    "C4", "C6", "C12", "C14", "C15", "C16", "C17", "C18", "C19", "C20",
+const ASKS_FOR_A_SUBORDINATE: [&str; 14] = [
+    "C4", "C6", "C12", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C22", "C23", "C26", "C27",
 ];
 
 /// A 500 carries a body that would pass under its own status, and `pending` is no outcome.
@@ -153,7 +153,10 @@ async fn an_answer_the_interface_does_not_give_leaves_the_test_unjudged() {
         (Fault::ServerError(Op::ShowRequest), &SHOWS_A_REQUEST),
         (Fault::ServerError(Op::ReadAgent), &READS_AN_AGENT),
         (Fault::ServerError(Op::ListAgents), &["C20"]),
-        (Fault::ServerError(Op::ListKinds), &["C12", "C14"]),
+        (
+            Fault::ServerError(Op::ListKinds),
+            &["C12", "C14", "C22", "C23"],
+        ),
         (Fault::ServerError(Op::AgentDecision), &["C19"]),
         (
             Fault::UnknownOutcome(Op::Call("accessCredential")),
@@ -186,10 +189,15 @@ async fn a_call_answered_under_the_wrong_status_leaves_the_test_unjudged() {
         // `done` and a refusal as 201.
         (
             Fault::AnswersUnder("writeTask", 201),
-            &["C1", "C2", "C5", "C7", "C14"],
+            &[
+                "C1", "C2", "C5", "C7", "C14", "C23", "C26", "C28", "C29", "C30",
+            ],
         ),
         // A refusal as 501 that does not say `no_executor`.
-        (Fault::AnswersUnder("modifyRules", 501), &["C8", "C14"]),
+        (
+            Fault::AnswersUnder("modifyRules", 501),
+            &["C8", "C14", "C26", "C28", "C29", "C30"],
+        ),
     ] {
         unjudged(fault, ids).await;
     }
@@ -200,7 +208,7 @@ async fn a_call_answered_under_the_wrong_status_leaves_the_test_unjudged() {
 async fn a_lease_time_at_an_offset_fails_every_test_and_the_lease_is_restored() {
     let gateway = Gateway::start(&[Fault::GivesTimesAtAnOffset(Place::Lease)]);
     let report = run_core(&gateway, &[], None).await;
-    assert_only(&report, &IDS, Outcome::Failed);
+    assert_only(&report, &writing(), Outcome::Failed);
     assert_eq!(gateway.lease_state(), "current");
 }
 
@@ -212,11 +220,13 @@ async fn a_forbidden_call_carried_out_under_a_wrong_status_fails() {
     ];
     let gateway = Gateway::start(&faults);
     let report = run_core(&gateway, &[], None).await;
-    for (id, outcome) in outcomes(&report).into_iter().take(IDS.len()) {
+    for (id, outcome) in outcomes(&report) {
         let expected = match id {
             "C8" => Outcome::Failed,
-            "C14" => Outcome::Errored,
-            _ => Outcome::Passed,
+            // The others that ask for a change of rules.
+            "C14" | "C26" | "C28" | "C29" | "C30" => Outcome::Errored,
+            id if IDS.contains(&id) => Outcome::Passed,
+            _ => continue,
         };
         assert_eq!(outcome, expected, "{id}: {report:#?}");
     }
@@ -253,7 +263,7 @@ async fn a_token_leaked_where_nothing_searches_is_redacted() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_conforming_gateway_with_two_base_urls_passes_all_twenty() {
+async fn a_conforming_gateway_with_two_base_urls_passes_every_written_test() {
     let gateway = Gateway::start_split(&[]);
     assert_ne!(gateway.url, gateway.people_url);
     let report = run_core(&gateway, &[], None).await;
