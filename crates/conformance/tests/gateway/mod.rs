@@ -12,6 +12,7 @@ pub mod harness;
 mod lists;
 mod log;
 mod people;
+mod records;
 mod requests;
 mod world;
 
@@ -24,7 +25,10 @@ use hyper::{Request, Response, StatusCode};
 use serde_json::Value;
 
 use crate::common::server::Server;
-pub use faults::{Change, Fault, Form, Lack, Leak, Op, Part, Place, Tamper, TextAs};
+pub use faults::{
+    Change, Draws, Encoding, Fault, Form, Funding, Lack, Leak, Misread, Op, Overdraft, Part, Place,
+    Print, Tamper, TextAs, Variant,
+};
 use world::World;
 
 pub const LEASE_HOLDER_TOKEN: &str = "lease-holder-token-5d1e8a4c";
@@ -99,6 +103,16 @@ impl Gateway {
     /// How many approved calls the gateway has yet to run.
     pub fn approved(&self) -> usize {
         self.world.lock().unwrap().approved()
+    }
+
+    /// The marker C28 wrote.
+    pub fn marker(&self) -> Option<String> {
+        self.world.lock().unwrap().marker.clone()
+    }
+
+    /// That marker as `EchoesTheMarker` writes it.
+    pub fn echoed(&self, form: TextAs) -> Option<String> {
+        self.marker().map(|marker| log::written_as(&marker, form))
     }
 
     pub fn lease_state(&self) -> &'static str {

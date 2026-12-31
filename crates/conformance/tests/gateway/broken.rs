@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use super::log::written_as;
 use super::world::World;
 use super::{Arrived, Fault, Form, Leak, Op, Place, Side};
 
@@ -45,10 +46,14 @@ pub(super) fn percent(token: &str, upper: bool) -> String {
 }
 
 pub(super) fn base64(token: &str, url_safe: bool, padded: bool) -> String {
+    base64_bytes(token.as_bytes(), url_safe, padded)
+}
+
+pub(super) fn base64_bytes(bytes: &[u8], url_safe: bool, padded: bool) -> String {
     let mut alphabet: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
     alphabet.extend(if url_safe { ['-', '_'] } else { ['+', '/'] });
     let (mut out, mut held, mut bits) = (String::new(), 0u32, 0);
-    for byte in token.bytes() {
+    for &byte in bytes {
         held = held << 8 | u32::from(byte);
         bits += 8;
         while bits >= 6 {
@@ -118,6 +123,14 @@ impl World {
                 Fault::UnknownOutcome(op) if matches(op) => body["outcome"] = json!("pending"),
                 Fault::AnswersUnder(name, other) if matches(Op::Call(name)) => *status = other,
                 Fault::GivesTimesAtAnOffset(place) => offset(arrived, place, body),
+                Fault::EchoesTheMarker(form)
+                    if arrived.path.starts_with("/v0/calls")
+                        || arrived.path.starts_with("/v0/steward/lease") =>
+                {
+                    if let (Some(marker), Some(body)) = (&self.marker, body.as_object_mut()) {
+                        body.insert("detail".to_owned(), json!(written_as(marker, form)));
+                    }
+                }
                 _ => {}
             }
         }

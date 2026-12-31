@@ -139,7 +139,7 @@ fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
         Some(request) => Verdict::stopped(Stop::not_built().at(request)),
         None => Verdict {
             outcome: Outcome::Passed,
-            reason: None,
+            reason: record.note.get().map(|note| (*note).to_owned()),
             request: None,
             gap: None,
         },
@@ -154,6 +154,7 @@ struct Run<'a> {
     redactor: Redactor,
     setup: RefCell<Option<Result<Fixture, Stop>>>,
     issued: RefCell<Vec<Secret>>,
+    written: RefCell<Vec<String>>,
 }
 
 impl Run<'_> {
@@ -170,6 +171,7 @@ impl Run<'_> {
             record: Record::default(),
             setup: &self.setup,
             issued: &self.issued,
+            written: &self.written,
         }
     }
 
@@ -253,6 +255,7 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
         redactor: Redactor::default(),
         setup: RefCell::default(),
         issued: RefCell::default(),
+        written: RefCell::default(),
     };
     for secret in config.credentials.secrets() {
         shared.redactor.add(secret.expose());

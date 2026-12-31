@@ -139,6 +139,105 @@ pub enum Fault {
     VerifiesAnything,
     VerifiesToAShorterHead,
     CallsAMismatchAConflict,
+    /// Conforming: a call of this action waits for a person.
+    Holds(&'static str),
+    /// Conforming: a call of this action is answered `allowed` and ends a moment later.
+    AnswersAllowed(&'static str),
+    Prints(Print),
+    /// The entry of a text holds its SHA-256 beside the fingerprint.
+    LogsSha256(Variant, Encoding),
+    /// What becomes of a subordinate that asks more than its parent has left.
+    OverBudget(Overdraft),
+    Funds(Funding),
+    ActsOutsideItsKind(&'static str),
+    /// `not_permitted`, though the kind lists it.
+    RefusesAListed(&'static str),
+    SaysNotPermittedAndWrites(&'static str),
+    /// `writeFinding` outside the kind is refused with this status and reason.
+    RefusesOutsideTheKindAs(u16, &'static str),
+    Reads(Misread),
+    /// What a carried-out subordinate takes from its parent is wrong.
+    Draws(Draws),
+    /// Conforming: a write over a text is answered `allowed` and lands a moment later.
+    AllowsOverwrites,
+    /// Once C28 has written its marker, answers to `call` and to the lease's reads hold it.
+    EchoesTheMarker(TextAs),
+}
+
+/// What a text's entry gives as its fingerprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Print {
+    SameForAText,
+    /// A key for each resource, so only a second write of it shows.
+    SameAtOneResource,
+    PlainSha256,
+    Absent,
+    /// A sound fingerprint and another hash that is the same for one text.
+    BesideAShared,
+    NotHex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Variant {
+    Text,
+    Newline,
+    Lower,
+    Upper,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    Hex,
+    UpperHex,
+    Base64,
+    Base64Url,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overdraft {
+    Unchecked,
+    /// The whole allowance is compared, not what is left of it.
+    AgainstTheAllowance,
+    HoldsANewKind,
+    NotPermitted,
+    /// This status and reason.
+    Answers(u16, &'static str),
+    /// `over_budget`, and the agent exists.
+    Creates,
+    Charges,
+    ListsTheKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Funding {
+    CreatesMoney,
+    DestroysMoney,
+    MovesNothing,
+    /// The allowance grows and what is left does not.
+    LeavesNothingToSpend,
+    RaisesTheParentsAllowance,
+    Refused(u16, &'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Misread {
+    AnotherText,
+    Null,
+    AnotherVersion,
+    /// The write is answered `done` and not made.
+    Dropped,
+    /// The write is made once the agent reads its call.
+    OnlyOnceTheCallIsRead,
+    /// A write over a text is answered `done` and not made.
+    KeepsTheFirst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Draws {
+    Nothing,
+    /// A subordinate of an approved kind is made at once, and takes nothing.
+    OnlyWhenHeld,
 }
 
 /// What a call's entry gets wrong.
@@ -160,6 +259,8 @@ pub enum TextAs {
     Base64Url,
     Base64OfALongerText,
     Hex,
+    /// Every other letter a capital, which no mask is made for.
+    MixedCase,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

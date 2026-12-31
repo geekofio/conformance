@@ -29,7 +29,7 @@ fn hash_of(entry: &Value) -> String {
         .collect()
 }
 
-fn written_as(text: &str, form: TextAs) -> String {
+pub(super) fn written_as(text: &str, form: TextAs) -> String {
     match form {
         TextAs::Plain => text.to_owned(),
         TextAs::Upper => text.to_uppercase(),
@@ -38,6 +38,17 @@ fn written_as(text: &str, form: TextAs) -> String {
         TextAs::Base64Url => base64(text, true, false),
         TextAs::Base64OfALongerText => base64(&format!("it said {text}."), false, true),
         TextAs::Hex => text.bytes().map(|b| format!("{b:02x}")).collect(),
+        TextAs::MixedCase => text
+            .chars()
+            .enumerate()
+            .map(|(at, c)| {
+                if at % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect(),
     }
 }
 
@@ -82,11 +93,15 @@ impl World {
             Some("done") => "done",
             Some("held") => "needs_approval",
             Some("refused") => "deny",
+            Some("allowed") => "allow",
             _ => "failed",
         };
         let text = call["body"].as_str();
         if let Some(text) = text {
             self.last_text = Some(text.to_owned());
+            if text.starts_with("marker~") {
+                self.marker = Some(text.to_owned());
+            }
         }
         if self.has(Fault::LogsNoCall(decision)) {
             return;
@@ -95,6 +110,9 @@ impl World {
             "callId": call_id, "chain": self.chain(caller), "action": call["action"],
             "resource": call["resource"], "context": {}, "decision": decision,
         });
+        if let Some(text) = text {
+            self.print_text(&mut entry, text);
+        }
         for fault in self.faults.clone() {
             match fault {
                 Fault::EntryLacks(Lack::Agent) => entry["chain"] = json!([]),

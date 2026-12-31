@@ -10,6 +10,7 @@ use crate::client::HttpClient;
 use crate::credentials::{Credentials, Role, Secret};
 use crate::model::{Effect, RequestLine, Stop, StopKind};
 use crate::redact::Redactor;
+use crate::search::{self, hex};
 use crate::wait;
 
 const EXCERPT_CHARS: usize = 200;
@@ -29,6 +30,8 @@ pub struct Context<'a> {
     pub(crate) setup: &'a RefCell<Option<Result<Fixture, Stop>>>,
     /// Every agent's token the run has had issued.
     pub(crate) issued: &'a RefCell<Vec<Secret>>,
+    /// Every text the run has written and searched the log for.
+    pub(crate) written: &'a RefCell<Vec<String>>,
 }
 
 /// What a test has met so far, whatever it then does with it.
@@ -36,6 +39,8 @@ pub struct Context<'a> {
 pub(crate) struct Record {
     /// The first request answered `no_executor`.
     pub(crate) not_built: OnceCell<RequestLine>,
+    /// What a test that passes did not find.
+    pub(crate) note: OnceCell<&'static str>,
     /// The first failure and the first error from before that request.
     pub(crate) failed: OnceCell<Stop>,
     pub(crate) errored: OnceCell<Stop>,
@@ -103,6 +108,11 @@ impl<'a> Context<'a> {
         self.record.note(Stop::errored(reason))
     }
 
+    /// Said with the verdict if the test passes. The first is kept.
+    pub(crate) fn note(&self, text: &'static str) {
+        let _ = self.record.note.set(text);
+    }
+
     /// The token for a role the test declared in `Test::needs`.
     pub fn credential(&self, role: Role) -> Result<&'a Secret, Stop> {
         let name = role.name();
@@ -153,14 +163,22 @@ impl<'a> Context<'a> {
         Secret::new(value)
     }
 
+    /// Keeps a written text out of every later output: each form of it is redacted, and a
+    /// body that holds it in a form that cannot be is not logged.
+    pub(crate) fn written_text(&self, text: &str) {
+        for form in search::text_forms(text) {
+            self.secret(&form);
+        }
+        self.written.borrow_mut().push(text.to_owned());
+    }
+
     /// A key no earlier call has used, in this run or any other.
     pub fn idempotency_key(&self) -> Result<String, Stop> {
         let mut bytes = [0u8; 16];
         if !self.agents.random(&mut bytes) {
             return Err(self.errored("the system gave no random bytes"));
         }
-        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(format!("conformance-{hex}"))
+        Ok(format!("conformance-{}", hex(&bytes)))
     }
 
     /// Writes one redacted line to the log, if there is one.
@@ -202,6 +220,16 @@ impl<'a> Context<'a> {
             Some(json) => json.to_string(),
             None => String::from_utf8_lossy(body).into_owned(),
         };
+        // A written text can come back in a form that masking does not know.
+        let masked = self.redactor.mask_matches(&text);
+        let mut written = self.written.borrow().clone().into_iter();
+        if written.any(|text| search::holds_text(masked.as_bytes(), &text)) {
+            let length = body.len();
+            self.log(&format!(
+                "body withheld: it holds a written text that cannot be masked, {length} bytes"
+            ));
+            return;
+        }
         // Redact the whole body before cutting: a cut could leave part of a secret.
         let excerpt = self.redactor.clean(&text, EXCERPT_CHARS);
         self.write(&format!("body: {excerpt}"));

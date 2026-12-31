@@ -29,6 +29,7 @@ async fn text_not_logged(context: &Context<'_>, fixture: &Fixture) -> Result<(),
     // Random, so that it is nowhere by chance, and with characters that encodings write
     // differently.
     let marker = fresh(context, "marker~??~?>")?;
+    context.written_text(&marker);
     for (action, resource_type) in [("writeTask", "Task"), ("writeFinding", "Finding")] {
         let id = fresh(context, "resource")?;
         let body = json!({

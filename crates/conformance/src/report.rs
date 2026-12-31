@@ -21,7 +21,8 @@
 //! }
 //! ```
 //!
-//! `run` is there only with --run-time. `reason` and `request` are null when there is none.
+//! `run` is there only with --run-time. `reason` and `request` are null when there is none. The
+//! `reason` of a passed test is a note on what it did not find.
 //! `nothingChecked` names each selected list in which no test passed or failed. `notDrivable`
 //! counts the selected tests the suite cannot drive yet: they were not checked, and are not held
 //! against the gateway. `incomplete` counts the selected tests that got no verdict in this run,
@@ -209,6 +210,20 @@ impl Report {
         }
     }
 
+    /// How many core tests cannot be driven, if the whole list was selected, every other one
+    /// passed and there is such a test.
+    fn undriven_after_passing_core(&self) -> Option<usize> {
+        if !self.filter.is_empty() {
+            return None;
+        }
+        let core = || self.tests.iter().filter(|test| test.list == List::Core);
+        let undriven = |test: &&TestResult| matches!(test.gap, Some(Gap::NotDrivable));
+        let count = core().filter(undriven).count();
+        let mut driven = core().filter(|test| !undriven(test)).peekable();
+        let passed = driven.peek().is_some() && driven.all(|test| test.outcome == Outcome::Passed);
+        (count > 0 && passed).then_some(count)
+    }
+
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self).map(|json| json + "\n")
     }
@@ -264,6 +279,13 @@ impl Report {
                 "not checked: {} of {} tests cannot be driven yet",
                 self.not_drivable,
                 self.tests.len()
+            );
+        }
+        if let Some(undriven) = self.undriven_after_passing_core() {
+            let _ = writeln!(
+                out,
+                "the gateway passed every core test the suite can drive; {undriven} core tests \
+                 cannot be driven yet, so they are not checked"
             );
         }
         if self.incomplete.total() > 0 {

@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::world::{Decision, Request, World, done, refused};
-use super::{Arrived, Fault, Reply};
+use super::{Arrived, Draws, Fault, Reply};
 
 /// The action, its resource type, and the other fields it requires and allows.
 #[rustfmt::skip]
@@ -120,6 +120,9 @@ impl World {
             return refused(401, "unauthenticated");
         };
         if let Some(call_id) = arrived.path.strip_prefix("/v0/calls/") {
+            if let Some(call) = self.parked.remove(call_id) {
+                self.store(&call);
+            }
             return match self.calls.get(call_id) {
                 Some((agent, state)) if *agent == caller => (200, state.clone()),
                 _ => refused(404, "not_found"),
@@ -244,7 +247,7 @@ impl World {
         reply
     }
 
-    fn file(&mut self, caller: &str, call_id: &str, call: &Value) -> String {
+    pub(super) fn file(&mut self, caller: &str, call_id: &str, call: &Value) -> String {
         let request_id = self.next("request");
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let request = Request {
@@ -264,7 +267,7 @@ impl World {
         request_id
     }
 
-    fn decide(&mut self, caller: &str, call_id: &str, action: &str, call: &Value) -> Reply {
+    fn decide(&mut self, caller: &str, call_id: &str, action: &'static str, call: &Value) -> Reply {
         let resource = call["resource"]["id"].as_str().unwrap_or_default();
         let own_limits = action == "fundSubordinate" && resource == caller;
         if own_limits || FORBIDDEN.contains(&action) {
@@ -275,8 +278,7 @@ impl World {
         }
         if let Err(reply) = self.gate(caller) {
             if action == "writeTask" && self.has(Fault::SaysRefusedAndWrites(self.lease_state())) {
-                let body = call["body"].as_str().unwrap_or_default();
-                self.tasks.insert(resource.to_owned(), body.to_owned());
+                self.store(call);
             }
             return reply;
         }
@@ -285,28 +287,12 @@ impl World {
             .get(caller)
             .is_some_and(|agent| agent.may(action))
         {
+            return self.outside_the_kind(call_id, action, call);
+        }
+        if self.has_named(Fault::RefusesAListed, action) {
             return refused(403, "not_permitted");
         }
-        match action {
-            "writeTask" => {
-                let body = call["body"].as_str().unwrap_or_default();
-                self.tasks.insert(resource.to_owned(), body.to_owned());
-                let result = json!({"version": 1, "fingerprint": "0".repeat(64)});
-                done(call_id, action, result)
-            }
-            "writeFinding" => {
-                let result = json!({"version": 1, "fingerprint": "0".repeat(64)});
-                done(call_id, action, result)
-            }
-            "readTask" if self.has(Fault::CannotReadTasks) => refused(503, "unavailable"),
-            "readTask" => match self.tasks.get(resource) {
-                Some(body) => done(call_id, action, json!({"version": 1, "body": body})),
-                None => refused(404, "not_found"),
-            },
-            "createSubordinate" => self.create(caller, call_id, call),
-            // Funding or retiring an agent that no test makes.
-            _ => refused(404, "not_found"),
-        }
+        self.carry(caller, call_id, action, call)
     }
 
     /// An approved name with another list, which the interface has refused.
@@ -357,12 +343,24 @@ impl World {
         refused(409, "registry_refused")
     }
 
-    fn create(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
+    pub(super) fn create(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
         if self.has(Fault::NoSubordinates) {
             return refused(501, "no_executor");
         }
         if self.reuses_a_name(&call["kind"]) {
             return self.reuse(caller, call_id, call);
+        }
+        if let Some(reply) = self.over_budget(caller, call_id, call) {
+            return reply;
+        }
+        let name = call["kind"]["name"].as_str().unwrap_or_default();
+        if self.has(Fault::Draws(Draws::OnlyWhenHeld)) && self.kinds.contains_key(name) {
+            let request_id = self.file(caller, call_id, call);
+            self.carry_out(&request_id);
+            if let Some(parent) = self.agents.get_mut(caller) {
+                parent.remaining += call["budgetMicros"].as_u64().unwrap_or_default();
+            }
+            return done(call_id, "createSubordinate", json!({}));
         }
         let request_id = self.file(caller, call_id, call);
         if self.has(Fault::ReservesWhileHeld)

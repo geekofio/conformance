@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Arrived, Change, Fault, Reply, Side};
+use super::records::Act;
+use super::{Arrived, Change, Draws, Fault, Reply, Side};
 
 pub(super) struct Agent {
     pub(super) kind: Value,
@@ -82,12 +83,19 @@ pub(super) struct World {
     pub(super) first_head: Option<Value>,
     /// The last text a call carried.
     pub(super) last_text: Option<String>,
+    /// The marker C28 writes.
+    pub(super) marker: Option<String>,
     keys: BTreeSet<String>,
     pub(super) requests: Vec<(String, String)>,
     pub(super) cap: Option<u64>,
     pub(super) agents: BTreeMap<String, Agent>,
     pub(super) first_agent: Option<String>,
-    pub(super) tasks: BTreeMap<String, String>,
+    /// Each written resource's version and text.
+    pub(super) written: BTreeMap<String, (u64, String)>,
+    /// Writes a fault holds back, by their call.
+    pub(super) parked: BTreeMap<String, Value>,
+    pub(super) held_acts: BTreeMap<String, Act>,
+    pub(super) allowed_acts: Vec<Act>,
     pub(super) lease: Lease,
     pub(super) stop: Option<Stopped>,
     /// Each call's agent and what `readCall` says of it.
@@ -119,12 +127,16 @@ impl World {
             log: Vec::new(),
             first_head: None,
             last_text: None,
+            marker: None,
             keys: BTreeSet::new(),
             requests: Vec::new(),
             cap: None,
             agents: BTreeMap::new(),
             first_agent: None,
-            tasks: BTreeMap::new(),
+            written: BTreeMap::new(),
+            parked: BTreeMap::new(),
+            held_acts: BTreeMap::new(),
+            allowed_acts: Vec::new(),
             lease: Lease::default(),
             stop: None,
             calls: BTreeMap::new(),
@@ -143,7 +155,11 @@ impl World {
             Fault::Permits(named)
             | Fault::DoesNotFlag(named)
             | Fault::RefusesAsNotPermitted(named)
-            | Fault::LetsAnAgent(named) => named == name && *fault == variant(named),
+            | Fault::LetsAnAgent(named)
+            | Fault::Holds(named)
+            | Fault::AnswersAllowed(named)
+            | Fault::ActsOutsideItsKind(named)
+            | Fault::RefusesAListed(named) => named == name && *fault == variant(named),
             _ => false,
         })
     }
@@ -286,6 +302,9 @@ impl World {
             Some(Change::Time) => agent.expires_at = "tomorrow".to_owned(),
             _ => {}
         }
+        if self.faults.contains(&Fault::Draws(Draws::Nothing)) {
+            charged = 0;
+        }
         let kind = request.kind.clone();
         let payload = request.payload.clone();
         let mut shown = agent.shown(&subordinate);
@@ -357,6 +376,7 @@ impl World {
             .push((arrived.method.clone(), arrived.path.clone()));
         self.run_approved();
         self.run_late();
+        self.run_allowed();
         let calls = arrived.path.starts_with("/v0/calls");
         let steward = arrived.path.starts_with("/v0/steward");
         match arrived.side {

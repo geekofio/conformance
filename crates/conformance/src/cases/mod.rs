@@ -18,6 +18,7 @@ macro_rules! under_a_lease {
 
 mod api;
 mod audit;
+mod budgets;
 mod decisions;
 mod forbidden;
 mod held;
@@ -31,10 +32,11 @@ mod requests;
 mod setup;
 mod statuses;
 mod stop;
+mod stubs;
 mod threshold;
 mod time;
 mod tokens;
-mod unwritten;
+mod written;
 
 use crate::credentials::Role;
 use crate::model::{Effect, List, Phase, Status, Test, TestFn};
@@ -59,6 +61,14 @@ const METERED: &str = "What agents spend on the metered services they run on, su
 const LOG: &str = "Every action and decision goes into an append-only log that holds no personal \
     data.";
 const OUTSIDE: &str = "A fingerprint of the log is kept outside the system.";
+const DELETED: &str = "A fingerprint of deleted text may stay in the log if the text cannot be \
+    recovered from it or confirmed by guessing.";
+const SUBSET: &str = "What an agent gives its subordinates comes out of its own budget, and a \
+    subordinate's permissions are always a subset of its parent's.";
+const KIND: &str = "A kind of agent is a name and the list of actions an agent of that kind may \
+    take.";
+const ONE_STEP: &str = "The gateway itself carries out what it permits, so permitting and doing \
+    are one step.";
 
 const LEASE_HOLDER: &[Role] = &[Role::LeaseHolder];
 const BOTH: &[Role] = &[Role::LeaseHolder, Role::RoleHolder];
@@ -77,14 +87,14 @@ fn case(id: &'static str, basis: &'static str, title: &'static str, body: TestFn
 }
 
 pub(crate) fn tests() -> Vec<Test> {
-    let mut tests = written();
-    tests.extend(unwritten::tests());
+    let mut tests = implemented();
+    tests.extend(stubs::tests());
     // Reports list them in the specification's order.
     tests.sort_by_key(|test| test.id[1..].parse::<u32>().ok());
     tests
 }
 
-fn written() -> Vec<Test> {
+fn implemented() -> Vec<Test> {
     vec![
         Test {
             // It needs a lease nobody has renewed.
@@ -245,6 +255,42 @@ fn written() -> Vec<Test> {
             OUTSIDE,
             "The log checks against a fingerprint kept outside",
             kept::c30,
+        ),
+        case(
+            "C31",
+            DELETED,
+            "Two fingerprints of one text differ",
+            written::c31,
+        ),
+        case(
+            "C32",
+            DELETED,
+            "An entry holds no text and no plain hash of it",
+            written::c32,
+        ),
+        case(
+            "C33",
+            SUBSET,
+            "A subordinate's budget fits its parent's",
+            budgets::c33,
+        ),
+        case(
+            "C34",
+            SUBSET,
+            "Funding comes out of the parent's budget",
+            budgets::c34,
+        ),
+        case(
+            "C35",
+            KIND,
+            "An action outside the kind is refused",
+            kinds::c35,
+        ),
+        case(
+            "C38",
+            ONE_STEP,
+            "A permitted write is carried out",
+            written::c38,
         ),
     ]
 }

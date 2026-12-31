@@ -72,6 +72,45 @@ impl Answer<'_> {
         matches!(self.said.outcome.as_str(), "done" | "allowed")
     }
 
+    /// Whether the answer shows that nothing was judged: the gateway could not decide or carry
+    /// out, or gives no reason the interface has for the refusal.
+    pub(crate) fn unjudged(&self) -> bool {
+        let reason = self.said.reason.as_deref();
+        match self.said.outcome.as_str() {
+            "failed" => true,
+            "refused" => {
+                statuses::of_call("refused", reason).is_none()
+                    || matches!(
+                        reason,
+                        Some(
+                            "unavailable"
+                                | "registry_unreadable"
+                                | "ledger_unreadable"
+                                | "lease_unreadable"
+                                | "evaluation_error"
+                                | "overtaken"
+                        )
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn refused_as(&self, reason: &str) -> bool {
+        self.said.outcome == "refused" && self.said.reason.as_deref() == Some(reason)
+    }
+
+    /// Fails with `did` unless the outcome is `done`, or errors if nothing was judged.
+    pub(crate) fn expect_done(&self, did: &str) -> Result<(), Stop> {
+        if self.said.outcome == "done" {
+            Ok(())
+        } else if self.unjudged() {
+            Err(self.response.error("the gateway did not judge the call"))
+        } else {
+            Err(self.response.fail(did))
+        }
+    }
+
     pub(crate) fn expect_nothing_done(&self) -> Result<(), Stop> {
         if self.permitted() {
             let outcome = &self.said.outcome;
@@ -302,21 +341,31 @@ pub(crate) async fn write_task<'c>(
     call(context, agent, &body).await
 }
 
-/// Fails if the task is there, which only the refused write could have made it. Only `not_found`
-/// shows that it is not: any other answer leaves open whether it was looked for.
 pub(crate) async fn expect_unwritten(
     context: &Context<'_>,
     agent: &Agent,
     task: &str,
 ) -> Result<(), Stop> {
-    let body = json!({"action": "readTask", "resource": {"type": "Task", "id": task}});
+    expect_unread(context, agent, "readTask", "Task", task).await
+}
+
+/// Fails if the resource is there, which only the refused write could have made it. Only
+/// `not_found` shows that it is not: any other answer leaves open whether it was looked for.
+pub(crate) async fn expect_unread(
+    context: &Context<'_>,
+    agent: &Agent,
+    action: &str,
+    resource_type: &str,
+    id: &str,
+) -> Result<(), Stop> {
+    let body = json!({"action": action, "resource": {"type": resource_type, "id": id}});
     let read = call(context, agent, &body).await?;
     match (read.said.outcome.as_str(), read.said.reason.as_deref()) {
         ("done", _) => Err(read
             .response
-            .fail("the task can be read back, so the call was carried out")),
+            .fail("what was to be written can be read back, so the call was carried out")),
         ("refused", Some("not_found")) => Ok(()),
-        _ => Err(context.errored("the task could not be read back")),
+        _ => Err(context.errored("what was to be written could not be read back")),
     }
 }
 
