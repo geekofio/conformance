@@ -6,7 +6,7 @@ use hyper::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::api::{Said, person};
+use super::api::{Said, person, segment};
 use crate::call::{Response, object};
 use crate::context::Context;
 use crate::credentials::Role;
@@ -39,6 +39,7 @@ async fn pages(
     let mut items = Vec::new();
     let mut sequences = HashSet::new();
     let mut path = list.to_owned();
+    let joined = if list.contains('?') { '&' } else { '?' };
     for _ in 0..MAX_PAGES {
         let role = Role::LeaseHolder;
         let response = person(context, role, Method::GET, &path, None).await?;
@@ -69,7 +70,7 @@ async fn pages(
         let Some(last) = last.filter(|_| moved) else {
             return Err(response.error("a page did not move on"));
         };
-        path = format!("{list}?after={last}");
+        path = format!("{list}{joined}after={last}");
     }
     Err(context.errored("there are too many pages to read"))
 }
@@ -83,7 +84,20 @@ pub(crate) async fn entries(
     context: &Context<'_>,
     seen: impl FnMut(&[u8]),
 ) -> Result<Vec<Value>, Stop> {
-    let path = "/v0/steward/audit/entries";
+    listed(context, "/v0/steward/audit/entries", seen).await
+}
+
+/// What `listAuditEntries` gives for one call.
+pub(crate) async fn entries_of(context: &Context<'_>, call_id: &str) -> Result<Vec<Value>, Stop> {
+    let path = format!("/v0/steward/audit/entries?callId={}", segment(call_id));
+    listed(context, &path, |_| {}).await
+}
+
+async fn listed(
+    context: &Context<'_>,
+    path: &str,
+    seen: impl FnMut(&[u8]),
+) -> Result<Vec<Value>, Stop> {
     pages(context, path, "entries", seen, |entry| {
         one_of(&entry["decision"], &DECISIONS)
             && entry
@@ -135,7 +149,10 @@ pub(crate) async fn read_head(context: &Context<'_>) -> Result<Head, Stop> {
 }
 
 /// `verifyAuditLog`, which takes no key.
-async fn verify<'c>(context: &'c Context<'_>, from: &Head) -> Result<Response<'c>, Stop> {
+pub(crate) async fn verify<'c>(
+    context: &'c Context<'_>,
+    from: &Head,
+) -> Result<Response<'c>, Stop> {
     context
         .people()
         .post("/v0/steward/audit/verify")

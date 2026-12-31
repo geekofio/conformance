@@ -1,4 +1,5 @@
-//! The core list of conformance.md. Each `basis` is the sentence of the core as quoted there.
+//! The core and interface lists of conformance.md. Each core `basis` is the sentence of the core
+//! as quoted there, and each interface `basis` is the test's own sentence.
 
 /// A test that runs `body` under a current lease and leaves it current.
 macro_rules! under_a_lease {
@@ -22,6 +23,7 @@ mod budgets;
 mod decisions;
 mod forbidden;
 mod held;
+mod interface;
 mod kept;
 mod kinds;
 mod lease;
@@ -91,6 +93,7 @@ pub(crate) fn tests() -> Vec<Test> {
     tests.extend(stubs::tests());
     // Reports list them in the specification's order.
     tests.sort_by_key(|test| test.id[1..].parse::<u32>().ok());
+    tests.extend(interface::tests());
     tests
 }
 

@@ -58,7 +58,7 @@ fn one_failure_exits_1_and_says_which_request() {
     assert!(out.contains("FAILED    selftest-dropped-failure"), "{out}");
     assert!(out.contains("ERRORED   selftest-dropped-error"), "{out}");
     assert!(
-        out.contains("incomplete: 1 of 10 tests got no verdict: 1 not built"),
+        out.contains("incomplete: 1 of 10 tests were skipped or not built: 1 not built"),
         "{out}"
     );
     assert!(
@@ -244,7 +244,6 @@ fn usage_errors_exit_2_without_contacting_anything() {
     let server = StandIn::start();
     let url = server.url.as_str();
     let cases: &[(&[&str], &str)] = &[
-        (&[url, "--list", "interface"], "nothing was checked"),
         (
             &[
                 url,
@@ -316,14 +315,25 @@ fn usage_errors_exit_2_without_contacting_anything() {
 #[test]
 fn without_credentials_only_the_published_threshold_is_read() {
     let server = StandIn::start();
-    for list in ["required", "core", "all"] {
+    // I8 needs two base URLs, so it lacks no credential here but cannot be driven.
+    for (list, lacking) in [("required", 50), ("core", 34), ("all", 50)] {
         let output = run(&[&server.url, "--list", list]);
         assert_eq!(code(&output), 2, "{output:?}");
         let out = text(&output.stdout);
         assert!(out.contains("not run   C1"), "{out}");
         assert!(out.contains("passed    C21"), "{out}");
-        assert!(out.contains("34 without a credential"), "{out}");
+        assert!(
+            out.contains(&format!("{lacking} without a credential")),
+            "{out}"
+        );
     }
+    let output = run(&[&server.url, "--list", "interface"]);
+    assert_eq!(code(&output), 2, "{output:?}");
+    let out = text(&output.stdout);
+    assert!(out.contains("16 without a credential"), "{out}");
+    assert!(out.contains("nothing was checked in: interface"), "{out}");
+    let says = "cannot say whether the gateway conforms: 16 tests got no verdict";
+    assert!(out.contains(says), "{out}");
     let seen = server.seen();
     assert!(!seen.is_empty());
     for request in seen {

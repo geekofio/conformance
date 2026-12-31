@@ -1,6 +1,6 @@
 //! C33 and C34: what an agent gives its subordinates comes out of its own budget.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::api::{self, Agent, Budget, fresh};
 use super::lists;
@@ -17,34 +17,6 @@ const SUBORDINATE_MICROS: u64 = 100_000;
 /// Unlike the subordinate's budget, so that neither passes for the other.
 const FUNDING_MICROS: u64 = 70_001;
 
-fn create(kind: &str, subordinate: &str, budget_micros: u64, expires_at: &str) -> Value {
-    json!({
-        "action": "createSubordinate",
-        "resource": {"type": "Agent", "id": subordinate},
-        "kind": {"name": kind, "actions": ["readTask"]},
-        "budgetMicros": budget_micros,
-        "expiresAt": expires_at,
-    })
-}
-
-/// A subordinate of `parent` of this kind, approved if it is held. Gives its id.
-async fn subordinate(
-    context: &Context<'_>,
-    fixture: &Fixture,
-    parent: &Agent,
-    kind: &str,
-) -> Result<String, Stop> {
-    let id = fresh(context, "sub")?;
-    let body = create(kind, &id, SUBORDINATE_MICROS, &fixture.expires_at);
-    let answer = held::carried(context, &fixture.instance, parent, &body).await?;
-    if answer.said.outcome != "done" {
-        return Err(answer
-            .response
-            .error("a subordinate within budget was not created, so there is none to test with"));
-    }
-    Ok(id)
-}
-
 /// Refused with `over_budget`, with no agent, no new kind and no budget moved.
 async fn expect_over_budget(
     context: &Context<'_>,
@@ -56,7 +28,7 @@ async fn expect_over_budget(
 ) -> Result<(), Stop> {
     let id = fresh(context, "sub")?;
     let asked = before.remaining_micros.saturating_add(1);
-    let body = create(kind, &id, asked, &fixture.expires_at);
+    let body = held::creation(kind, &id, asked, &fixture.expires_at);
     let answer = api::call(context, parent, &body).await?;
     let refused = if answer.refused_as("over_budget") {
         Ok(())
@@ -106,7 +78,7 @@ async fn more_than_is_left(context: &Context<'_>, fixture: &Fixture) -> Result<(
     let mut judged = Ok(());
     // The first is of a new kind and the second of an approved one, which may not be held.
     for _ in 0..2 {
-        subordinate(context, fixture, &parent, &approved).await?;
+        held::subordinate(context, fixture, &parent, &approved, SUBORDINATE_MICROS).await?;
         let after = api::read_budget(context, &parent.id).await?;
         if before.remaining_micros.checked_sub(after.remaining_micros) != Some(SUBORDINATE_MICROS) {
             judged = Err(context
@@ -134,7 +106,7 @@ fn gained(context: &Context<'_>, before: u64, after: u64, did: &str) -> Result<(
 async fn funding(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
     let parent = funded(context, "parent", &fixture.expires_at, PARENT_MICROS).await?;
     let kind = fresh(context, "kind")?;
-    let id = subordinate(context, fixture, &parent, &kind).await?;
+    let id = held::subordinate(context, fixture, &parent, &kind, SUBORDINATE_MICROS).await?;
     let made = api::read_agent(context, &id).await?;
     let there = match made.filter(|agent| agent["parent"] == parent.id.as_str()) {
         Some(agent) => held::may_act(context, agent["status"].as_str().unwrap_or_default())?,

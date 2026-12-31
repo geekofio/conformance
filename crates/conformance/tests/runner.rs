@@ -205,7 +205,7 @@ async fn a_test_that_cannot_be_driven_is_reported_and_does_not_change_the_status
     assert_eq!(both.exit_code(), 0);
     assert_eq!(both.not_drivable, 1);
     assert_eq!(both.incomplete.total(), 0);
-    let line = "not checked: 1 of 2 tests cannot be driven yet\n";
+    let line = "not checked: 1 of 2 tests cannot be driven\n";
     assert!(both.to_text().contains(line), "{}", both.to_text());
     assert!(!both.to_text().contains("incomplete"));
     let json: Value = serde_json::from_str(&both.to_json().unwrap()).unwrap();
@@ -297,7 +297,7 @@ fn two_tests_with_one_id_are_refused_at_start() {
 }
 
 #[test]
-fn the_shipped_cases_are_the_core_list_with_thirty_five_drivable() {
+fn the_shipped_cases_are_the_core_and_interface_lists() {
     let registry = Registry::standard().unwrap();
     let shipped: Vec<_> = registry
         .tests()
@@ -322,11 +322,13 @@ fn the_shipped_cases_are_the_core_list_with_thirty_five_drivable() {
         .filter(|t| matches!(t.status, Status::NotDrivable(_)))
         .map(|t| t.id)
         .collect();
-    assert_eq!(stubs, ["C25", "C36", "C37", "C39", "C40"]);
-    let expected: Vec<String> = (1..=40).map(|n| format!("C{n}")).collect();
-    let expected: Vec<_> = expected
-        .iter()
-        .map(|id| (List::Core, id.as_str()))
+    assert_eq!(stubs, ["C25", "C36", "C37", "C39", "C40", "I18", "I19"]);
+    let core = (1..=40).map(|n| (List::Core, format!("C{n}")));
+    let interface = (1..=19).map(|n| (List::Interface, format!("I{n}")));
+    let expected: Vec<_> = core.chain(interface).collect();
+    let shipped: Vec<_> = shipped
+        .into_iter()
+        .map(|(list, id)| (list, id.to_owned()))
         .collect();
     assert_eq!(shipped, expected);
 }

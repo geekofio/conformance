@@ -2,7 +2,7 @@
 //!
 //! ```json
 //! {
-//!   "schemaVersion": 3,
+//!   "schemaVersion": 4,
 //!   "runner": {"name": "geekofio-conformance", "version": "0.1.0"},
 //!   "lists": ["core", "interface"],
 //!   "filter": [],
@@ -16,6 +16,7 @@
 //!   "summary": {"core": {"passed": 0, "failed": 0, "errored": 0, "notBuilt": 0, "notRun": 0,
 //!                        "unwritten": 0}},
 //!   "nothingChecked": ["core"],
+//!   "conforms": false,
 //!   "notDrivable": 0,
 //!   "incomplete": {"writesRefused": 0, "missingCredential": 0, "notBuilt": 0, "unwritten": 0}
 //! }
@@ -25,12 +26,13 @@
 //! `reason` of a passed test is a note on what it did not find.
 //! `nothingChecked` names each selected list in which no test passed or failed. `notDrivable`
 //! counts the selected tests the suite cannot drive yet: they were not checked, and are not held
-//! against the gateway. `incomplete` counts the selected tests that got no verdict in this run,
+//! against the gateway. `conforms` is true only if the core and interface lists were run whole
+//! and every test in them that the suite can drive passed. `incomplete` counts the selected tests that got no verdict in this run,
 //! by why; all zeros if none.
 //!
 //! Version 2 adds the `interface` list, the `notBuilt` outcome and count, `notDrivable` and
 //! `incomplete`. Version 3 adds the `unwritten` outcome and counts, for tests the suite does not
-//! have. `notBuilt` is only ever the gateway's.
+//! have. `notBuilt` is only ever the gateway's. Version 4 adds `conforms`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -39,7 +41,7 @@ use serde::Serialize;
 
 use crate::model::{List, RequestLine};
 
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +112,36 @@ impl Incomplete {
     }
 }
 
+/// The lists every gateway must pass.
+const REQUIRED: [List; 2] = [List::Core, List::Interface];
+
+fn required(test: &TestResult) -> bool {
+    REQUIRED.contains(&test.list)
+}
+
+fn undriven(test: &TestResult) -> bool {
+    matches!(test.gap, Some(Gap::NotDrivable))
+}
+
+/// conformance.md: every test in the core and interface lists that the suite can run passes,
+/// with none failed and none left unjudged.
+fn conforms(
+    lists: &[List],
+    filter: &[String],
+    tests: &[TestResult],
+    nothing_checked: &[List],
+) -> bool {
+    let whole = REQUIRED
+        .iter()
+        .all(|list| lists.contains(list) && !nothing_checked.contains(list));
+    whole
+        && filter.is_empty()
+        && tests
+            .iter()
+            .filter(|test| required(test) && !undriven(test))
+            .all(|test| test.outcome == Outcome::Passed)
+}
+
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
@@ -146,6 +178,7 @@ pub struct Report {
     pub tests: Vec<TestResult>,
     pub summary: BTreeMap<List, Counts>,
     pub nothing_checked: Vec<List>,
+    pub conforms: bool,
     pub not_drivable: usize,
     pub incomplete: Incomplete,
 }
@@ -175,11 +208,12 @@ impl Report {
                 Outcome::Unwritten => counts.unwritten += 1,
             }
         }
-        let nothing_checked = summary
+        let nothing_checked: Vec<List> = summary
             .iter()
             .filter(|(_, c)| c.passed + c.failed == 0)
             .map(|(list, _)| *list)
             .collect();
+        let conforms = conforms(&lists, &filter, &tests, &nothing_checked);
         Report {
             schema_version: SCHEMA_VERSION,
             runner: Runner {
@@ -192,6 +226,7 @@ impl Report {
             tests,
             summary,
             nothing_checked,
+            conforms,
             not_drivable,
             incomplete,
         }
@@ -217,11 +252,39 @@ impl Report {
             return None;
         }
         let core = || self.tests.iter().filter(|test| test.list == List::Core);
-        let undriven = |test: &&TestResult| matches!(test.gap, Some(Gap::NotDrivable));
-        let count = core().filter(undriven).count();
+        let count = core().filter(|test| undriven(test)).count();
         let mut driven = core().filter(|test| !undriven(test)).peekable();
         let passed = driven.peek().is_some() && driven.all(|test| test.outcome == Outcome::Passed);
         (count > 0 && passed).then_some(count)
+    }
+
+    /// Why the run does not say that the gateway conforms. Nothing for a run of neither list.
+    fn unconformity(&self) -> String {
+        if !self.lists.iter().any(|list| REQUIRED.contains(list)) {
+            return String::new();
+        }
+        let blocks = |test: &&TestResult| {
+            required(test) && !undriven(test) && test.outcome != Outcome::Passed
+        };
+        let blocking: Vec<&TestResult> = self.tests.iter().filter(blocks).collect();
+        let count = blocking.len();
+        let tests = if count == 1 { "test" } else { "tests" };
+        // conformance.md: a gateway that answers `no_executor` does not conform.
+        let judged_against =
+            |test: &&TestResult| matches!(test.outcome, Outcome::Failed | Outcome::NotBuilt);
+        if blocking.iter().any(judged_against) {
+            let blocks = if count == 1 { "blocks" } else { "block" };
+            format!("the gateway does not conform: {count} {tests} {blocks} it\n")
+        } else if count > 0 {
+            format!(
+                "this run cannot say whether the gateway conforms: {count} {tests} got no \
+                 verdict\n"
+            )
+        } else {
+            "this run cannot say whether the gateway conforms: it did not run the core and \
+             interface lists whole\n"
+                .to_owned()
+        }
     }
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
@@ -273,29 +336,49 @@ impl Report {
             let names: Vec<&str> = self.nothing_checked.iter().map(|l| l.name()).collect();
             let _ = writeln!(out, "nothing was checked in: {}", names.join(", "));
         }
+        let no_reference = self.tests.iter().all(|test| test.list != List::Reference);
+        if self.lists.contains(&List::Reference) && no_reference {
+            out.push_str("the reference list has no tests in this suite\n");
+        }
         if self.not_drivable > 0 {
             let _ = writeln!(
                 out,
-                "not checked: {} of {} tests cannot be driven yet",
+                "not checked: {} of {} tests cannot be driven",
                 self.not_drivable,
                 self.tests.len()
             );
         }
-        if let Some(undriven) = self.undriven_after_passing_core() {
+        if self.conforms {
+            let undriven = self
+                .tests
+                .iter()
+                .filter(|test| required(test) && undriven(test));
             let _ = writeln!(
                 out,
-                "the gateway passed every core test the suite can drive; {undriven} core tests \
-                 cannot be driven yet, so they are not checked"
+                "the gateway conforms: every core and interface test the suite can drive passed; \
+                 {} cannot be driven, so they are not checked",
+                undriven.count()
             );
+        } else {
+            if let Some(undriven) = self.undriven_after_passing_core() {
+                let _ = writeln!(
+                    out,
+                    "the gateway passed every core test the suite can drive; {undriven} core \
+                     tests cannot be driven yet, so they are not checked"
+                );
+            }
         }
         if self.incomplete.total() > 0 {
             let _ = writeln!(
                 out,
-                "incomplete: {} of {} tests got no verdict: {}",
+                "incomplete: {} of {} tests were skipped or not built: {}",
                 self.incomplete.total(),
                 self.tests.len(),
                 self.incomplete.reasons()
             );
+        }
+        if !self.conforms {
+            out.push_str(&self.unconformity());
         }
         if self.lists.contains(&List::Selftest) {
             out.push_str("The self-test says nothing about whether a gateway conforms.\n");

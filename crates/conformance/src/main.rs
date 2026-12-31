@@ -13,8 +13,9 @@ use geekofio_conformance::{
 
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
-/// The suite cannot drive 5 of the 40 core tests yet and has none of the interface list, so it
-/// cannot say that a gateway conforms.
+/// The suite cannot drive 5 of the 40 core tests or 2 of the 19 interface tests yet, nor I8
+/// with one base URL. It says a gateway conforms only when an unfiltered run of both lists
+/// passes every other test.
 #[derive(Parser)]
 #[command(
     version,

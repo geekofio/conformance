@@ -94,14 +94,12 @@ fn meets_it_first<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_failure_or_an_error_is_not_hidden_by_not_built() {
+async fn a_failure_wins_over_not_built_and_not_built_over_an_error() {
     let server = StandIn::start();
     let status = "expected status 200, got 403";
-    let not_json = "the 200 response is not the JSON the test expects";
-    let cases: [(TestFn, Outcome, &str); 4] = [
+    let cases: [(TestFn, Outcome, &str); 3] = [
         (fails_then_drops, Outcome::Failed, status),
         (fails_then_propagates, Outcome::Failed, status),
-        (errs_then_propagates, Outcome::Errored, not_json),
         (
             errs_fails_then_propagates,
             Outcome::Failed,
@@ -115,9 +113,12 @@ async fn a_failure_or_an_error_is_not_hidden_by_not_built() {
         assert_eq!(report.incomplete, Incomplete::default());
     }
 
-    let first = case("T1", Status::Implemented(meets_it_first));
-    let report = run_on(vec![first], &server).await;
-    assert_eq!(report.tests[0].outcome, Outcome::NotBuilt, "{report:?}");
+    // An error from before `no_executor` does not make the gateway any less without it.
+    for body in [meets_it_first as TestFn, errs_then_propagates] {
+        let report = run_on(vec![case("T1", Status::Implemented(body))], &server).await;
+        assert_eq!(report.tests[0].outcome, Outcome::NotBuilt, "{report:?}");
+        assert_eq!(report.incomplete.not_built, 1);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -216,8 +217,8 @@ async fn an_incomplete_run_says_how_many_and_why_and_a_failure_still_exits_1() {
     };
     let report = run_on(tests(), &server).await;
     assert_eq!(report.exit_code(), 2);
-    let lines = "not checked: 1 of 4 tests cannot be driven yet\n\
-                 incomplete: 2 of 4 tests got no verdict: 1 may not write to this \
+    let lines = "not checked: 1 of 4 tests cannot be driven\n\
+                 incomplete: 2 of 4 tests were skipped or not built: 1 may not write to this \
                  gateway, 1 without a credential\n";
     assert!(report.to_text().contains(lines), "{}", report.to_text());
     let json: Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
@@ -268,4 +269,37 @@ fn refused<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         let call = context.agents().get("/selftest/refused");
         call.send().await?.expect_status(200)
     })
+}
+
+/// The `incomplete` line leaves errored tests to the verdict line, and says so.
+#[tokio::test(flavor = "current_thread")]
+async fn the_two_counts_of_an_unfinished_run_say_what_each_counts() {
+    fn errs<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+        Box::pin(async move { Err(context.errored("cannot tell")) })
+    }
+    let tests = vec![
+        case("C1", Status::Implemented(reads)),
+        Test {
+            needs: &[Role::RoleHolder],
+            ..case("C7", Status::Implemented(reads))
+        },
+        Test {
+            list: List::Interface,
+            ..case("I1", Status::Implemented(errs))
+        },
+    ];
+    let server = StandIn::publishing(200, common::TEST_INSTANCE);
+    let config = Config {
+        agents: BaseUrl::parse(&server.url).unwrap(),
+        people: BaseUrl::parse(&server.url).unwrap(),
+        lists: vec![List::Core, List::Interface],
+        filter: Vec::new(),
+        timeout: Duration::from_secs(30),
+        credentials: Credentials::default(),
+        log: None,
+    };
+    let report = report(tests, &config).await;
+    let lines = "incomplete: 1 of 3 tests were skipped or not built: 1 without a credential\n\
+                 this run cannot say whether the gateway conforms: 2 tests got no verdict\n";
+    assert!(report.to_text().contains(lines), "{}", report.to_text());
 }

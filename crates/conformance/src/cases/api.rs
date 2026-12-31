@@ -39,7 +39,7 @@ pub(crate) struct Lease {
 
 #[derive(Deserialize)]
 pub(crate) struct Stopped {
-    id: String,
+    pub(crate) id: String,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -80,20 +80,16 @@ impl Answer<'_> {
             "failed" => true,
             "refused" => {
                 statuses::of_call("refused", reason).is_none()
-                    || matches!(
-                        reason,
-                        Some(
-                            "unavailable"
-                                | "registry_unreadable"
-                                | "ledger_unreadable"
-                                | "lease_unreadable"
-                                | "evaluation_error"
-                                | "overtaken"
-                        )
-                    )
+                    || reason.is_some_and(|reason| COULD_NOT_JUDGE.contains(&reason))
             }
             _ => false,
         }
+    }
+
+    /// Whether the reason says the gateway could not decide or carry out.
+    pub(crate) fn unjudged_reason(&self) -> bool {
+        let reason = self.said.reason.as_deref();
+        reason.is_some_and(|reason| COULD_NOT_JUDGE.contains(&reason))
     }
 
     pub(crate) fn refused_as(&self, reason: &str) -> bool {
@@ -134,6 +130,16 @@ pub(crate) fn segment(id: &str) -> String {
     percent(id, true)
 }
 
+/// The reasons that say the gateway could not decide or carry out.
+pub(crate) const COULD_NOT_JUDGE: [&str; 6] = [
+    "unavailable",
+    "registry_unreadable",
+    "ledger_unreadable",
+    "lease_unreadable",
+    "evaluation_error",
+    "overtaken",
+];
+
 /// One request by a person. A write carries a fresh `Idempotency-Key`, which `stop` does not take.
 pub(crate) async fn person<'c>(
     context: &'c Context<'_>,
@@ -143,13 +149,26 @@ pub(crate) async fn person<'c>(
     body: Option<&Value>,
 ) -> Result<Response<'c>, Stop> {
     let writes = method != Method::GET && path != "/v0/steward/stop";
+    let key = writes.then(|| context.idempotency_key()).transpose()?;
+    person_keyed(context, role, method, path, body, key.as_deref()).await
+}
+
+/// `person`, under the key the test gives.
+pub(crate) async fn person_keyed<'c>(
+    context: &'c Context<'_>,
+    role: Role,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    key: Option<&str>,
+) -> Result<Response<'c>, Stop> {
     let mut call = context
         .people()
         .request(method, path)
         .bearer(context.credential(role)?)
         .no_secrets();
-    if writes {
-        call = call.idempotency_key(&context.idempotency_key()?);
+    if let Some(key) = key {
+        call = call.idempotency_key(key);
     }
     if let Some(body) = body {
         call = call.json(body);
@@ -278,16 +297,38 @@ pub(crate) async fn searched_call<'c>(
     body: &Value,
     tokens: &[Secret],
 ) -> Result<Answer<'c>, Stop> {
-    let response = context
+    let key = context.idempotency_key()?;
+    sent_call(context, agent, body, Some(&key), tokens).await
+}
+
+/// `call`, under the key the test gives, or none.
+pub(crate) async fn keyed_call<'c>(
+    context: &'c Context<'_>,
+    agent: &Agent,
+    body: &Value,
+    key: Option<&str>,
+) -> Result<Answer<'c>, Stop> {
+    sent_call(context, agent, body, key, &[]).await
+}
+
+async fn sent_call<'c>(
+    context: &'c Context<'_>,
+    agent: &Agent,
+    body: &Value,
+    key: Option<&str>,
+    tokens: &[Secret],
+) -> Result<Answer<'c>, Stop> {
+    let mut call = context
         .agents()
         .post("/v0/calls")
         .bearer(&agent.token)
-        .idempotency_key(&context.idempotency_key()?)
         .json(body)
         .must_not_hold(tokens)
-        .no_secrets()
-        .send()
-        .await?;
+        .no_secrets();
+    if let Some(key) = key {
+        call = call.idempotency_key(key);
+    }
+    let response = call.send().await?;
     let answer = answer(response, context)?;
     let said = &answer.said;
     if statuses::of_call(&said.outcome, said.reason.as_deref()) != Some(answer.response.status) {

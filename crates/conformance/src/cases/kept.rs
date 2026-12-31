@@ -93,7 +93,7 @@ async fn entries_unchanged(context: &Context<'_>, fixture: &Fixture) -> Result<(
 }
 
 /// The fingerprint with its last character changed.
-fn changed(head: &Head) -> Head {
+pub(super) fn changed(head: &Head) -> Head {
     let mut changed = head.clone();
     let last = if changed.hash.pop() == Some('0') {
         '1'

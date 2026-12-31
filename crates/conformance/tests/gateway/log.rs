@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::broken::{base64, percent};
 use super::world::{World, refused};
-use super::{Arrived, Fault, Lack, Reply, Tamper, TextAs};
+use super::{Arrived, Fault, Lack, Reply, Slip, Tamper, TextAs};
 
 const PAGE: usize = 7;
 
@@ -138,10 +138,17 @@ impl World {
             return;
         }
         let decision = "done";
-        self.append(json!({
+        let mut entry = json!({
             "chain": [], "operatorAct": act, "resource": {"type": resource_type, "id": id},
             "context": {}, "decision": decision,
-        }));
+        });
+        // The decision on an agent's request carries the call's id.
+        if act == "decision"
+            && let Some(request) = self.filed.get(id)
+        {
+            entry["callId"] = json!(request.call_id);
+        }
+        self.append(entry);
     }
 
     /// The text a fault puts in a flagged attempt.
@@ -174,9 +181,37 @@ impl World {
     }
 
     pub(super) fn entries_page(&self, query: Option<&str>) -> Reply {
-        let listed = self.listed();
-        let after = query.and_then(|query| query.strip_prefix("after="));
-        let after = after.and_then(|after| after.parse::<u64>().ok());
+        let mut listed = self.listed();
+        if self.has(Fault::Slips(Slip::LosesTheResultsCallId)) {
+            let decided: Vec<Value> = listed
+                .iter()
+                .filter(|entry| entry["operatorAct"] == "decision")
+                .map(|entry| entry["callId"].clone())
+                .collect();
+            for entry in &mut listed {
+                let result = entry["decision"] == "done" && entry.get("action").is_some();
+                if result && decided.contains(&entry["callId"]) {
+                    entry.as_object_mut().unwrap().remove("callId");
+                }
+            }
+        }
+        let parameter = |name: &str| {
+            let pairs = query.unwrap_or_default().split('&');
+            let mut pairs = pairs.filter_map(|pair| pair.split_once('='));
+            pairs.find(|(key, _)| *key == name).map(|(_, value)| value)
+        };
+        if let Some(call_id) = parameter("callId")
+            && !self.has(Fault::Slips(Slip::IgnoresTheCallIdFilter))
+        {
+            listed.retain(|entry| entry["callId"] == call_id);
+            if self.has(Fault::Slips(Slip::LeavesTheOutcomeOutByCall)) {
+                listed.retain(|entry| entry["decision"] == "needs_approval");
+            }
+        }
+        if self.has(Fault::Slips(Slip::BreaksTheChain)) && listed.len() > 1 {
+            listed[1]["previousHash"] = json!(zeros());
+        }
+        let after = parameter("after").and_then(|after| after.parse::<u64>().ok());
         let from = after.map_or(0, |after| {
             let found = listed.iter().position(|e| e["sequence"] == after);
             found.map_or(listed.len(), |at| at + 1)
@@ -184,6 +219,15 @@ impl World {
         let page: Vec<&Value> = listed.iter().skip(from).take(PAGE).collect();
         let more = from + page.len() < listed.len();
         (200, json!({"entries": page, "more": more}))
+    }
+
+    pub(super) fn entry(&self, sequence: &str) -> Reply {
+        let asked = sequence.parse::<u64>().ok();
+        let mut listed = self.listed().into_iter();
+        match listed.find(|entry| entry["sequence"].as_u64() == asked) {
+            Some(entry) => (200, entry),
+            None => refused(404, "not_found"),
+        }
     }
 
     fn head(&mut self) -> Value {

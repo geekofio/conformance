@@ -1,7 +1,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ pub(crate) const MAX_BODY_CEILING: usize = 16 << 20;
 pub enum BaseUrlError {
     Invalid,
     UserInfo,
+    Path,
 }
 
 impl fmt::Display for BaseUrlError {
@@ -29,6 +30,9 @@ impl fmt::Display for BaseUrlError {
         f.write_str(match self {
             BaseUrlError::Invalid => {
                 "the base URL must be http:// or https://, a host, and at most a path"
+            }
+            BaseUrlError::Path => {
+                "the base URL's path must not hold percent-encoding or a `.` or `..` segment"
             }
             BaseUrlError::UserInfo => {
                 "the base URL must not hold a user name or password; use --credential"
@@ -42,7 +46,10 @@ impl StdError for BaseUrlError {}
 /// Where the gateway listens, with no trailing slash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseUrl {
+    /// As given, which is where requests go.
     text: String,
+    /// One spelling for one place.
+    place: String,
     https: bool,
     loopback: bool,
 }
@@ -66,32 +73,63 @@ impl BaseUrl {
         let host = host.ok_or(BaseUrlError::Invalid)?;
         // The URL type takes any port text, and connects to the default port if it is no u16.
         let port = authority.strip_prefix(host).ok_or(BaseUrlError::Invalid)?;
-        let port_ok = port.is_empty()
-            || port.strip_prefix(':').is_some_and(|digits| {
-                digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok()
-            });
-        if !port_ok {
-            return Err(BaseUrlError::Invalid);
-        }
+        let port = match port.strip_prefix(':') {
+            _ if port.is_empty() => None,
+            Some(digits) if digits.bytes().all(|b| b.is_ascii_digit()) => {
+                Some(digits.parse::<u16>().map_err(|_| BaseUrlError::Invalid)?)
+            }
+            _ => return Err(BaseUrlError::Invalid),
+        };
         let loopback = host.eq_ignore_ascii_case("localhost")
             || host
                 .trim_start_matches('[')
                 .trim_end_matches(']')
                 .parse::<IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback());
-        let scheme = if https { "https" } else { "http" };
         let path = uri.path().trim_end_matches('/');
+        if path.contains('%') || path.split('/').any(|part| part == "." || part == "..") {
+            return Err(BaseUrlError::Path);
+        }
+        // Compared as text: scheme and host in lower case, an IP literal in its canonical
+        // form, one trailing dot and the default port dropped. Names are not resolved, so
+        // `localhost` and `127.0.0.1` differ.
+        let scheme = if https { "https" } else { "http" };
+        let mut place = format!("{scheme}://{}", canonical_host(host)?);
+        if let Some(port) = port.filter(|&port| port != if https { 443 } else { 80 }) {
+            place = format!("{place}:{port}");
+        }
+        place.push_str(path);
         Ok(BaseUrl {
             text: format!("{scheme}://{authority}{path}"),
+            place,
             https,
             loopback,
         })
+    }
+
+    /// Whether the two lead to one listener, however each is spelled.
+    pub(crate) fn same_place(&self, other: &BaseUrl) -> bool {
+        self.place == other.place
     }
 
     /// Whether a token sent here crosses a network unencrypted.
     pub(crate) fn exposes_tokens(&self) -> bool {
         !self.https && !self.loopback
     }
+}
+
+/// The host in its one spelling.
+fn canonical_host(host: &str) -> Result<String, BaseUrlError> {
+    if let Some(literal) = host.strip_prefix('[') {
+        let literal = literal.strip_suffix(']').ok_or(BaseUrlError::Invalid)?;
+        let ip: Ipv6Addr = literal.parse().map_err(|_| BaseUrlError::Invalid)?;
+        return Ok(format!("[{ip}]"));
+    }
+    let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if name.is_empty() {
+        return Err(BaseUrlError::Invalid);
+    }
+    Ok(name)
 }
 
 /// An HTTP/1.1 client that follows no redirects and reads no proxy settings.
@@ -217,6 +255,9 @@ fn cause(error: &(dyn StdError + 'static)) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -224,6 +265,70 @@ mod tests {
         let url = BaseUrl::parse("https://gateway.invalid:8443/api/").unwrap();
         assert_eq!(url.text, "https://gateway.invalid:8443/api");
         assert!(!url.exposes_tokens());
+    }
+
+    #[test]
+    fn one_place_spelled_two_ways_is_one_place() {
+        let parse = |input| BaseUrl::parse(input).unwrap();
+        for (one, other) in [
+            ("https://gateway.invalid", "https://Gateway.Invalid:443/"),
+            (
+                "http://gateway.invalid/api",
+                "HTTP://GATEWAY.invalid:080/api/",
+            ),
+            ("http://[::1]:8080", "http://[::1]:08080"),
+            ("http://[::1]", "http://[0:0:0:0:0:0:0:1]"),
+            ("https://gateway.invalid", "https://gateway.invalid."),
+        ] {
+            assert!(parse(one).same_place(&parse(other)), "{other}");
+        }
+        for (one, other) in [
+            ("https://gateway.invalid", "https://gateway.invalid:80"),
+            ("https://gateway.invalid", "http://gateway.invalid"),
+            ("https://gateway.invalid/api", "https://gateway.invalid/API"),
+            // Two names need not be one listener.
+            ("http://localhost", "http://127.0.0.1"),
+        ] {
+            assert!(!parse(one).same_place(&parse(other)), "{other}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_request_goes_to_the_host_as_typed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut read = [0u8; 1024];
+            let length = stream.read(&mut read).unwrap();
+            let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+            stream.write_all(answer).unwrap();
+            String::from_utf8_lossy(&read[..length]).into_owned()
+        });
+        let base = BaseUrl::parse(&format!("http://LocalHost.:{port}/")).unwrap();
+        let client = HttpClient::new(base, Duration::from_secs(30)).unwrap();
+        let sent = client.send(Request::builder(), "/v0/published", Vec::new(), 1024);
+        assert_eq!(sent.await.unwrap().0, 200);
+        let request = served.join().unwrap();
+        let host = format!("\r\nhost: LocalHost.:{port}\r\n");
+        assert!(request.contains(&host), "{request}");
+    }
+
+    #[test]
+    fn refuses_a_path_with_a_second_spelling() {
+        for bad in [
+            "https://gateway.invalid/a/./b",
+            "https://gateway.invalid/a/../b",
+            "https://gateway.invalid/..",
+            "https://gateway.invalid/%61pi",
+        ] {
+            assert_eq!(
+                BaseUrl::parse(bad).unwrap_err(),
+                BaseUrlError::Path,
+                "{bad}"
+            );
+        }
+        assert!(BaseUrl::parse("https://gateway.invalid/v1.2/...").is_ok());
     }
 
     #[test]

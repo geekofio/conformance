@@ -15,6 +15,7 @@ use crate::redact::Redactor;
 use crate::report::{Gap, Outcome, Report, TestResult};
 
 const REASON_CHARS: usize = 500;
+const ONE_URL: &str = "needs an agents' base URL and a people's base URL that differ";
 
 /// Takes one log line at a time, already redacted.
 pub type LogSink = Box<dyn Fn(&str)>;
@@ -114,8 +115,9 @@ impl Verdict {
     }
 }
 
-/// The verdict on a test that has run. A failure or an error it met decides, whatever it
-/// returned: failed first, then errored, then not built.
+/// The verdict on a test that has run. What it met decides, whatever it returned: failed first,
+/// then not built, then errored. conformance.md: a gateway that answers `no_executor` does not
+/// conform.
 fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
     let result = result.unwrap_or_else(|| {
         Err(Stop::errored(
@@ -128,15 +130,15 @@ fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
         record.failed.get().cloned(),
         record.errored.get().cloned(),
     ];
-    let worst = met
-        .into_iter()
-        .flatten()
-        .min_by_key(|stop| stop.kind != StopKind::Failed);
-    if let Some(stop) = worst {
-        return Verdict::stopped(stop);
+    let mut met: Vec<Stop> = met.into_iter().flatten().collect();
+    if let Some(at) = met.iter().position(|stop| stop.kind == StopKind::Failed) {
+        return Verdict::stopped(met.swap_remove(at));
     }
-    match record.not_built.get() {
-        Some(request) => Verdict::stopped(Stop::not_built().at(request)),
+    if let Some(request) = record.not_built.get() {
+        return Verdict::stopped(Stop::not_built().at(request));
+    }
+    match met.into_iter().next() {
+        Some(stop) => Verdict::stopped(stop),
         None => Verdict {
             outcome: Outcome::Passed,
             reason: record.note.get().map(|note| (*note).to_owned()),
@@ -194,6 +196,10 @@ impl Run<'_> {
                 return Verdict::not_run(Gap::NotDrivable, why.to_owned());
             }
             Status::Implemented(body) => body,
+            Status::TwoUrls(_) if self.config.agents.same_place(&self.config.people) => {
+                return Verdict::not_run(Gap::NotDrivable, ONE_URL.to_owned());
+            }
+            Status::TwoUrls(body) => body,
             Status::Unwritten => return Verdict::unwritten(),
         };
         let missing: Vec<String> = test

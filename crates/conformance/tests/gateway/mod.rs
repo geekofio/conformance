@@ -9,15 +9,18 @@ mod calls;
 mod faults;
 #[macro_use]
 pub mod harness;
+mod keys;
 mod lists;
 mod log;
 mod people;
 mod records;
 mod requests;
+mod slips;
 mod world;
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
@@ -29,6 +32,7 @@ pub use faults::{
     Change, Draws, Encoding, Fault, Form, Funding, Lack, Leak, Misread, Op, Overdraft, Part, Place,
     Print, Tamper, TextAs, Variant,
 };
+pub use slips::Slip;
 use world::World;
 
 pub const LEASE_HOLDER_TOKEN: &str = "lease-holder-token-5d1e8a4c";
@@ -142,13 +146,21 @@ async fn serve(
         Ok(body) => body.to_bytes().to_vec(),
         Err(_) => Vec::new(),
     };
-    let (status, body, echoed) = {
+    let (status, body, echoed, slow) = {
         let mut world = world.lock().unwrap();
         let (mut status, mut body) = world.answer(&arrived);
         world.broken(&arrived, &mut status, &mut body);
         let (body, echoed) = world.leak(&arrived, &mut body);
-        (status, body, echoed)
+        let slow = world.slow(&arrived);
+        if !slow {
+            world.answered(&arrived);
+        }
+        (status, body, echoed, slow)
     };
+    if slow {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        world.lock().unwrap().answered(&arrived);
+    }
     let mut response = Response::new(Full::new(Bytes::from(body)));
     *response.status_mut() = StatusCode::from_u16(status).unwrap();
     if let Some(echoed) = echoed {
