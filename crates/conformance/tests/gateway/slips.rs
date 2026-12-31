@@ -23,6 +23,11 @@ pub enum Slip {
     AnswersCopiesInFlightUnreadable,
     /// Conforming: a used id is refused once the held call is approved.
     HoldsBeforeTheIdCheck,
+    /// With the above, the approved call reads `done` and makes nothing.
+    ReadsAnApprovedReuseAsDone,
+    /// With the above, the approved call stays `held`.
+    LeavesAnApprovedReuseHeld,
+    ReusesARetiredAgentsId,
     /// A call while the system is stopped is refused with `lease_lapsed`.
     CallsAStoppedCallLapsed,
     /// `readCall` of the caller's own call says `not_found`.

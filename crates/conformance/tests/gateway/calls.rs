@@ -410,8 +410,10 @@ impl World {
             return reply;
         }
         let id = call["resource"]["id"].as_str().unwrap_or_default();
+        let retired = self.agents.get(id).is_some_and(|a| a.status == "retired");
         let later = self.has(Fault::Slips(Slip::HoldsBeforeTheIdCheck))
-            || self.has(Fault::Slips(Slip::ReusesASubordinatesId));
+            || self.has(Fault::Slips(Slip::ReusesASubordinatesId))
+            || (retired && self.has(Fault::Slips(Slip::ReusesARetiredAgentsId)));
         if self.agents.contains_key(id) && !later {
             return refused(409, "registry_refused");
         }

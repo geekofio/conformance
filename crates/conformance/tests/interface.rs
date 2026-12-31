@@ -118,8 +118,10 @@ slips! {
         Slip::OmitsTheCap => "I6", "gives no `capMicros`";
     calls_a_stopped_call_lapsed:
         Slip::CallsAStoppedCallLapsed => "I14", "403 `stopped`, and was answered 403 `lease_lapsed`";
-    forgets_a_retired_agent:
+    fails_the_precondition_that_a_retired_agent_can_be_read:
         Slip::ForgetsRetiredAgents => "I13", "an agent that exists reads as `not_found`";
+    accepts_a_create_under_a_retired_agents_id:
+        Slip::ReusesARetiredAgentsId => "I13", "under the id of a retired agent changed that agent";
     loses_the_call_id_of_a_result:
         Slip::LosesTheResultsCallId => "I17", "says `done`";
     calls_a_role_unauthenticated:
@@ -206,6 +208,24 @@ async fn a_used_id_may_be_refused_at_once_or_after_approval() {
     }
 }
 
+/// The held call's two wrong ends, neither of which touches the agent.
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_reuse_must_end_refused() {
+    for (slip, reason) in [
+        (
+            Slip::ReadsAnApprovedReuseAsDone,
+            "is not refused with `registry_refused`",
+        ),
+        (
+            Slip::LeavesAnApprovedReuseHeld,
+            "did not end within `settleSeconds`",
+        ),
+    ] {
+        let faults = [Slip::HoldsBeforeTheIdCheck, slip].map(Fault::Slips);
+        caught(&faults, "I13", reason, false).await;
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn files_a_request_for_each_copy_of_a_funding() {
     let faults = [
@@ -246,11 +266,22 @@ async fn serves_a_persons_path_at_the_agents_url() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_gateway_that_does_what_the_lists_say_conforms() {
+    conforms(&[]).await;
+}
+
+/// The same, holding a used id's call before refusing it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_gateway_that_holds_before_the_id_check_conforms() {
+    conforms(&[Fault::Slips(Slip::HoldsBeforeTheIdCheck)]).await;
+}
+
+/// Both lists run whole, with one base URL and with two.
+async fn conforms(faults: &[Fault]) {
     for split in [false, true] {
         let gateway = if split {
-            Gateway::start_split(&[])
+            Gateway::start_split(faults)
         } else {
-            Gateway::start(&[])
+            Gateway::start(faults)
         };
         // With the reference list too, which the suite has no test of.
         let mut lists = vec![List::Core, List::Interface];

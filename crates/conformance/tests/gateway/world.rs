@@ -271,9 +271,18 @@ impl World {
                 .faults
                 .contains(&Fault::Slips(Slip::HoldsBeforeTheIdCheck));
         if used {
+            let slips = |slip| self.faults.contains(&Fault::Slips(slip));
+            if slips(Slip::LeavesAnApprovedReuseHeld) {
+                return;
+            }
+            let ended = if slips(Slip::ReadsAnApprovedReuseAsDone) {
+                done(&request.call_id, "createSubordinate", json!({})).1
+            } else {
+                json!({"outcome": "refused", "callId": request.call_id,
+                       "reason": "registry_refused"})
+            };
             if let Some((_, state)) = self.calls.get_mut(&request.call_id) {
-                *state = json!({"outcome": "refused", "callId": request.call_id,
-                                "reason": "registry_refused"});
+                *state = ended;
             }
             return;
         }
