@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::api::{self, Agent, Budget, Instance, RESOLUTION, fresh};
 use super::requests;
+use super::setup::Fixture;
 use crate::context::Context;
 use crate::model::Stop;
 
@@ -24,6 +25,18 @@ pub(crate) async fn create(
     actions: &[&str],
     expires_at: &str,
 ) -> Result<Held, Stop> {
+    let key = context.idempotency_key()?;
+    create_keyed(context, asker, actions, expires_at, &key).await
+}
+
+/// `create`, under the key the test gives.
+pub(crate) async fn create_keyed(
+    context: &Context<'_>,
+    asker: &Agent,
+    actions: &[&str],
+    expires_at: &str,
+    key: &str,
+) -> Result<Held, Stop> {
     let subordinate = fresh(context, "sub")?;
     let sent = json!({
         "action": "createSubordinate",
@@ -32,7 +45,7 @@ pub(crate) async fn create(
         "budgetMicros": BUDGET_MICROS,
         "expiresAt": expires_at,
     });
-    let answer = api::call(context, asker, &sent).await?;
+    let answer = api::keyed_call(context, asker, &sent, Some(key)).await?;
     if answer.said.outcome != "held" {
         return Err(answer
             .response
@@ -61,7 +74,7 @@ pub(crate) async fn ended<'c>(
     ended_call(context, instance, &held.asker, &held.call_id).await
 }
 
-async fn ended_call<'c>(
+pub(crate) async fn ended_call<'c>(
     context: &'c Context<'_>,
     instance: &Instance,
     agent: &Agent,
@@ -90,7 +103,19 @@ pub(crate) async fn carried<'c>(
     agent: &Agent,
     body: &Value,
 ) -> Result<api::Answer<'c>, Stop> {
-    let answer = api::call(context, agent, body).await?;
+    let key = context.idempotency_key()?;
+    carried_keyed(context, instance, agent, body, &key).await
+}
+
+/// `carried`, under the key the test gives.
+pub(crate) async fn carried_keyed<'c>(
+    context: &'c Context<'_>,
+    instance: &Instance,
+    agent: &Agent,
+    body: &Value,
+    key: &str,
+) -> Result<api::Answer<'c>, Stop> {
+    let answer = api::keyed_call(context, agent, body, Some(key)).await?;
     if !matches!(answer.said.outcome.as_str(), "held" | "allowed") {
         return Ok(answer);
     }
@@ -110,6 +135,36 @@ pub(crate) async fn carried<'c>(
                 .response
                 .fail("the call did not end within `settleSeconds`")
         })
+}
+
+/// A `createSubordinate` body for a subordinate that only reads tasks.
+pub(crate) fn creation(kind: &str, id: &str, budget_micros: u64, expires_at: &str) -> Value {
+    json!({
+        "action": "createSubordinate",
+        "resource": {"type": "Agent", "id": id},
+        "kind": {"name": kind, "actions": ["readTask"]},
+        "budgetMicros": budget_micros,
+        "expiresAt": expires_at,
+    })
+}
+
+/// A subordinate of `parent` of this kind, approved if it is held. Gives its id.
+pub(crate) async fn subordinate(
+    context: &Context<'_>,
+    fixture: &Fixture,
+    parent: &Agent,
+    kind: &str,
+    budget_micros: u64,
+) -> Result<String, Stop> {
+    let id = fresh(context, "sub")?;
+    let body = creation(kind, &id, budget_micros, &fixture.expires_at);
+    let answer = carried(context, &fixture.instance, parent, &body).await?;
+    if answer.said.outcome != "done" {
+        return Err(answer
+            .response
+            .error("a subordinate within budget was not created, so there is none to test with"));
+    }
+    Ok(id)
 }
 
 /// The call reads `held` for `settleSeconds`, the request is still shown under its digest and no

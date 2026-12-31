@@ -20,7 +20,7 @@ const TEXTS: [(&str, &str, &str); 2] = [
     ("writeFinding", "readFinding", "Finding"),
 ];
 
-async fn writer(context: &Context<'_>, fixture: &Fixture) -> Result<Agent, Stop> {
+pub(super) async fn writer(context: &Context<'_>, fixture: &Fixture) -> Result<Agent, Stop> {
     let kind = fresh(context, "kind")?;
     let actions = ["writeTask", "readTask", "writeFinding", "readFinding"];
     let expires_at = &fixture.expires_at;
