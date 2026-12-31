@@ -58,7 +58,7 @@ fn one_failure_exits_1_and_says_which_request() {
     assert!(out.contains("FAILED    selftest-dropped-failure"), "{out}");
     assert!(out.contains("ERRORED   selftest-dropped-error"), "{out}");
     assert!(
-        out.contains("incomplete: 1 of 10 tests got no verdict: 1 not built"),
+        out.contains("incomplete: 1 of 10 tests were skipped or not built: 1 not built"),
         "{out}"
     );
     assert!(

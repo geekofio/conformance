@@ -371,7 +371,7 @@ impl Report {
         if self.incomplete.total() > 0 {
             let _ = writeln!(
                 out,
-                "incomplete: {} of {} tests got no verdict: {}",
+                "incomplete: {} of {} tests were skipped or not built: {}",
                 self.incomplete.total(),
                 self.tests.len(),
                 self.incomplete.reasons()

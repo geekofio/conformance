@@ -217,7 +217,7 @@ async fn an_incomplete_run_says_how_many_and_why_and_a_failure_still_exits_1() {
     let report = run_on(tests(), &server).await;
     assert_eq!(report.exit_code(), 2);
     let lines = "not checked: 1 of 4 tests cannot be driven\n\
-                 incomplete: 2 of 4 tests got no verdict: 1 may not write to this \
+                 incomplete: 2 of 4 tests were skipped or not built: 1 may not write to this \
                  gateway, 1 without a credential\n";
     assert!(report.to_text().contains(lines), "{}", report.to_text());
     let json: Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
@@ -268,4 +268,37 @@ fn refused<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         let call = context.agents().get("/selftest/refused");
         call.send().await?.expect_status(200)
     })
+}
+
+/// The `incomplete` line leaves errored tests to the verdict line, and says so.
+#[tokio::test(flavor = "current_thread")]
+async fn the_two_counts_of_an_unfinished_run_say_what_each_counts() {
+    fn errs<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
+        Box::pin(async move { Err(context.errored("cannot tell")) })
+    }
+    let tests = vec![
+        case("C1", Status::Implemented(reads)),
+        Test {
+            needs: &[Role::RoleHolder],
+            ..case("C7", Status::Implemented(reads))
+        },
+        Test {
+            list: List::Interface,
+            ..case("I1", Status::Implemented(errs))
+        },
+    ];
+    let server = StandIn::publishing(200, common::TEST_INSTANCE);
+    let config = Config {
+        agents: BaseUrl::parse(&server.url).unwrap(),
+        people: BaseUrl::parse(&server.url).unwrap(),
+        lists: vec![List::Core, List::Interface],
+        filter: Vec::new(),
+        timeout: Duration::from_secs(30),
+        credentials: Credentials::default(),
+        log: None,
+    };
+    let report = report(tests, &config).await;
+    let lines = "incomplete: 1 of 3 tests were skipped or not built: 1 without a credential\n\
+                 this run cannot say whether the gateway conforms: 2 tests got no verdict\n";
+    assert!(report.to_text().contains(lines), "{}", report.to_text());
 }
