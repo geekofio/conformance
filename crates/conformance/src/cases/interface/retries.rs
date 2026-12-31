@@ -1,0 +1,280 @@
+//! I1 to I4: a request sent again under its key.
+
+use std::future::{Future, poll_fn};
+use std::task::Poll;
+
+use hyper::Method;
+use serde_json::{Value, json};
+
+use super::operations::{expect_refused, refused_with};
+use crate::cases::api::{self, Agent, Answer, Budget, fresh};
+use crate::cases::setup::{Fixture, funded};
+use crate::cases::{held, requests, written};
+use crate::context::Context;
+use crate::credentials::Role;
+use crate::model::Stop;
+
+const PARENT_MICROS: u64 = 300_000;
+const SUBORDINATE_MICROS: u64 = 100_000;
+const FUNDING_MICROS: u64 = 70_001;
+const TOP_LEVEL_MICROS: u64 = 1_000;
+/// How many copies of one funding are in flight at once.
+const COPIES: usize = 8;
+
+fn write(task: &str, text: &str) -> Value {
+    json!({"action": "writeTask", "resource": {"type": "Task", "id": task}, "body": text})
+}
+
+async fn expect_text(
+    context: &Context<'_>,
+    agent: &Agent,
+    task: &str,
+    text: &str,
+    otherwise: &str,
+) -> Result<(), Stop> {
+    let body = json!({"action": "readTask", "resource": {"type": "Task", "id": task}});
+    let read = api::call(context, agent, &body).await?;
+    read.expect_done("what was written cannot be read back")?;
+    let found = read.said.result.as_ref().and_then(|r| r["body"].as_str());
+    if found == Some(text) {
+        Ok(())
+    } else {
+        Err(read.response.fail(otherwise))
+    }
+}
+
+/// The repeat says `done` of the same call, with the same result.
+fn same_outcome(repeat: &Answer<'_>, first: &Answer<'_>) -> Result<(), Stop> {
+    let outcome = &repeat.said.outcome;
+    if outcome != "done" {
+        return Err(repeat.response.fail(format!(
+            "the call is `done`, and sent again under its key is `{outcome}`"
+        )));
+    }
+    if repeat.said.call_id.is_none() || repeat.said.call_id != first.said.call_id {
+        return Err(repeat
+            .response
+            .fail("sent again under its key, the call does not come back with its `callId`"));
+    }
+    if repeat.said.result.is_none() || repeat.said.result != first.said.result {
+        return Err(repeat
+            .response
+            .fail("sent again under its key, the call does not come back with its result"));
+    }
+    Ok(())
+}
+
+async fn done_again(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let writer = written::writer(context, fixture).await?;
+    let task = fresh(context, "task")?;
+    let key = context.idempotency_key()?;
+    let earlier = write(&task, "the first text");
+    let first = held::carried_keyed(context, &fixture.instance, &writer, &earlier, &key).await?;
+    first.expect_done("a write was not carried out")?;
+    // A second write of the first text would cover this one.
+    let later = write(&task, "the second text");
+    held::carried(context, &fixture.instance, &writer, &later)
+        .await?
+        .expect_done("a write was not carried out")?;
+
+    let repeat = api::keyed_call(context, &writer, &earlier, Some(&key)).await?;
+    let same = same_outcome(&repeat, &first);
+    let otherwise = "a write sent again under its key was carried out a second time";
+    let once = expect_text(context, &writer, &task, "the second text", otherwise).await;
+    same.and(once)
+}
+
+async fn another_request(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let writer = written::writer(context, fixture).await?;
+    let task = fresh(context, "task")?;
+    let other = fresh(context, "task")?;
+    let key = context.idempotency_key()?;
+    let first = write(&task, "the first text");
+    held::carried_keyed(context, &fixture.instance, &writer, &first, &key)
+        .await?
+        .expect_done("a write was not carried out")?;
+
+    let mut judged = Ok(());
+    for body in [
+        write(&task, "another text"),
+        write(&other, "the first text"),
+    ] {
+        let answer = api::keyed_call(context, &writer, &body, Some(&key)).await?;
+        let what = "a different request under a used key";
+        judged = judged.and(expect_refused(
+            &answer.response,
+            409,
+            "idempotency_conflict",
+            what,
+        ));
+    }
+    let otherwise = "a different request under a used key changed what was written";
+    let kept = expect_text(context, &writer, &task, "the first text", otherwise).await;
+    let unwritten = api::expect_unwritten(context, &writer, &other).await;
+    judged.and(kept).and(unwritten)
+}
+
+/// Polls every future until all have ended, so that their requests are in flight together.
+async fn together<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut futures: Vec<_> = futures.into_iter().map(Box::pin).collect();
+    let mut ended: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    poll_fn(|cx| {
+        for (future, output) in futures.iter_mut().zip(&mut ended) {
+            if output.is_none()
+                && let Poll::Ready(value) = future.as_mut().poll(cx)
+            {
+                *output = Some(value);
+            }
+        }
+        if ended.iter().all(Option::is_some) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    ended.into_iter().flatten().collect()
+}
+
+const CONFLICT: &str = "a copy of a request was answered `idempotency_conflict`, which is for a \
+    different request";
+
+/// Fails unless the budget is `before` with the funding added once.
+fn funded_once(context: &Context<'_>, before: &Budget, after: &Budget) -> Result<(), Stop> {
+    let once = |before: u64, after: u64| after.checked_sub(before) == Some(FUNDING_MICROS);
+    if once(before.budget_micros, after.budget_micros)
+        && once(before.remaining_micros, after.remaining_micros)
+    {
+        Ok(())
+    } else {
+        Err(context.failed("fundings sent at once under one key did not change the budget once"))
+    }
+}
+
+/// `fundSubordinate`, many at once.
+async fn subordinate_funded(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let parent = funded(context, "parent", &fixture.expires_at, PARENT_MICROS).await?;
+    let kind = fresh(context, "kind")?;
+    let id = held::subordinate(context, fixture, &parent, &kind, SUBORDINATE_MICROS).await?;
+    let before = api::read_budget(context, &id).await?;
+    let parent_before = api::read_budget(context, &parent.id).await?;
+    let key = context.idempotency_key()?;
+    let body = json!({
+        "action": "fundSubordinate",
+        "resource": {"type": "Agent", "id": id},
+        "amountMicros": FUNDING_MICROS,
+    });
+    let copies = (0..COPIES)
+        .map(|_| api::keyed_call(context, &parent, &body, Some(&key)))
+        .collect();
+
+    let mut judged = Ok(());
+    let mut taken = None;
+    for answer in together(copies).await {
+        let answer = answer?;
+        if answer.refused_as("idempotency_conflict") {
+            judged = Err(answer.response.fail(CONFLICT));
+        } else if matches!(answer.said.outcome.as_str(), "done" | "allowed" | "held") {
+            taken = Some(answer);
+        } else {
+            let _ = answer
+                .response
+                .error("a funding within budget was not taken");
+        }
+    }
+    let Some(taken) = taken else {
+        return judged.and(Err(context.errored("no copy of the funding was taken")));
+    };
+    if taken.said.outcome != "done" {
+        let Some(call_id) = &taken.said.call_id else {
+            return Err(taken.response.fail("a waiting call has no `callId`"));
+        };
+        if let Some(request_id) = &taken.said.request_id {
+            held::approve(context, request_id).await?;
+        }
+        held::ended_call(context, &fixture.instance, &parent, call_id).await?;
+    }
+
+    let after = api::read_budget(context, &id).await?;
+    let parent_after = api::read_budget(context, &parent.id).await?;
+    let gained = funded_once(context, &before, &after);
+    let paid = parent_before
+        .remaining_micros
+        .checked_sub(parent_after.remaining_micros);
+    let drawn = if paid == Some(FUNDING_MICROS) {
+        Ok(())
+    } else {
+        Err(context.failed("fundings sent at once under one key did not draw on the parent once"))
+    };
+    judged.and(gained).and(drawn)
+}
+
+/// `fundAgent`, many at once.
+async fn top_level_funded(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let agent = funded(context, "funded", &fixture.expires_at, TOP_LEVEL_MICROS).await?;
+    let before = api::read_budget(context, &agent.id).await?;
+    let key = context.idempotency_key()?;
+    let path = format!("/v0/steward/agents/{}/funding", api::segment(&agent.id));
+    let body = json!({"amountMicros": FUNDING_MICROS});
+    let copies = (0..COPIES)
+        .map(|_| {
+            let role = Role::LeaseHolder;
+            api::person_keyed(context, role, Method::POST, &path, Some(&body), Some(&key))
+        })
+        .collect();
+
+    let mut judged = Ok(());
+    for response in together(copies).await {
+        let response = response?;
+        if refused_with(&response, 409, "idempotency_conflict") {
+            judged = Err(response.fail(CONFLICT));
+        } else if response.status != 200 {
+            let _ = response.error("a funding within the cap was not taken");
+        }
+    }
+    // Any answer that was not a 200 is recorded, and a budget that moved wrongly still fails.
+    let after = api::read_budget(context, &agent.id).await?;
+    judged.and(funded_once(context, &before, &after))
+}
+
+async fn funded_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let subordinate = subordinate_funded(context, fixture).await;
+    let top_level = top_level_funded(context, fixture).await;
+    subordinate.and(top_level)
+}
+
+async fn held_again(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let asker = funded(
+        context,
+        "asker",
+        &fixture.expires_at,
+        2 * held::BUDGET_MICROS,
+    )
+    .await?;
+    let key = context.idempotency_key()?;
+    let actions = ["readTask"];
+    let held = held::create_keyed(context, &asker, &actions, &fixture.expires_at, &key).await?;
+    let digest = requests::show_request(context, &held.request_id).await?;
+    let response = requests::decide(context, &held.request_id, "approve", &digest).await?;
+    requests::decision_taken(context, &response, &[])?;
+    let Some(ended) = held::ended(context, &fixture.instance, &held).await? else {
+        return Err(context.errored("the approved call did not end, so it was not sent again"));
+    };
+    ended.expect_done("the approved call was not carried out")?;
+    let before = api::read_budget(context, &asker.id).await?;
+
+    let repeat = api::keyed_call(context, &asker, &held.sent, Some(&key)).await?;
+    let same = same_outcome(&repeat, &ended);
+    let after = api::read_budget(context, &asker.id).await?;
+    let once = if after == before {
+        Ok(())
+    } else {
+        Err(context.failed("sent again under its key, the call was carried out a second time"))
+    };
+    same.and(once)
+}
+
+under_a_lease!(i1, done_again);
+under_a_lease!(i2, another_request);
+under_a_lease!(i3, funded_at_once);
+under_a_lease!(i4, held_again);

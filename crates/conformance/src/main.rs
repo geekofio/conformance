@@ -13,8 +13,8 @@ use geekofio_conformance::{
 
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
-/// The suite cannot drive 5 of the 40 core tests yet and has none of the interface list, so it
-/// cannot say that a gateway conforms.
+/// The suite cannot drive 5 of the 40 core tests or 2 of the 19 interface tests yet, and says
+/// a gateway conforms when every other one passes. One base URL leaves I8 undriven too.
 #[derive(Parser)]
 #[command(
     version,

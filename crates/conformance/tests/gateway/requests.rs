@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::world::{Decision, World, refused};
-use super::{Arrived, Fault, Op, Part, Reply};
+use super::{Arrived, Fault, Op, Part, Reply, Slip};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +16,16 @@ struct Decide {
 }
 
 impl World {
+    pub(super) fn requests_page(&self) -> Reply {
+        let waiting: Vec<Value> = self
+            .filed
+            .iter()
+            .filter(|(_, request)| request.state == Decision::Pending)
+            .map(|(id, _)| self.show_request(id).1)
+            .collect();
+        (200, json!({"requests": waiting, "more": false}))
+    }
+
     pub(super) fn show_request(&self, id: &str) -> Reply {
         if let Some(reply) = self.show_act(id) {
             return reply;
@@ -121,6 +131,16 @@ impl World {
                 request.state = Decision::Approved;
             }
             return Err(refused(403, "lease_lapsed"));
+        }
+        let decided = self
+            .filed
+            .get(id)
+            .is_some_and(|r| r.state != Decision::Pending);
+        if decided && self.has(Fault::Slips(Slip::DecidesTwice)) {
+            return Ok((204, Value::Null));
+        }
+        if decided && self.has(Fault::Slips(Slip::CallsASecondDecisionAConflict)) {
+            return Err(refused(409, "conflict"));
         }
         self.check_digest(id, &digest)?;
         if decision == "refuse" {

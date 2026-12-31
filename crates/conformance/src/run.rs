@@ -15,6 +15,7 @@ use crate::redact::Redactor;
 use crate::report::{Gap, Outcome, Report, TestResult};
 
 const REASON_CHARS: usize = 500;
+const ONE_URL: &str = "needs an agents' base URL and a people's base URL that differ";
 
 /// Takes one log line at a time, already redacted.
 pub type LogSink = Box<dyn Fn(&str)>;
@@ -194,6 +195,10 @@ impl Run<'_> {
                 return Verdict::not_run(Gap::NotDrivable, why.to_owned());
             }
             Status::Implemented(body) => body,
+            Status::TwoUrls(_) if self.config.agents == self.config.people => {
+                return Verdict::not_run(Gap::NotDrivable, ONE_URL.to_owned());
+            }
+            Status::TwoUrls(body) => body,
             Status::Unwritten => return Verdict::unwritten(),
         };
         let missing: Vec<String> = test

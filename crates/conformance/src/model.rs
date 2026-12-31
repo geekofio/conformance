@@ -52,6 +52,8 @@ pub enum Phase {
 pub enum Status {
     Implemented(TestFn),
     NotDrivable(&'static str),
+    /// Cannot be driven unless the agents' base URL and the people's differ.
+    TwoUrls(TestFn),
     /// The suite has no code for it. It is reported as unwritten, and the run is incomplete.
     Unwritten,
 }

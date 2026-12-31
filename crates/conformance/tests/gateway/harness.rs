@@ -22,6 +22,12 @@ pub fn writing() -> Vec<&'static str> {
 }
 
 pub async fn run_core(gateway: &Gateway, filter: &[&str], log: Option<LogSink>) -> Report {
+    let config = config(gateway, filter, log);
+    run(&Registry::standard().unwrap(), &config).await.unwrap()
+}
+
+/// The core list, with both roles' tokens.
+pub fn config(gateway: &Gateway, filter: &[&str], log: Option<LogSink>) -> Config {
     let specs = [
         "lease-holder=LEASE".to_owned(),
         "role-holder=ROLE".to_owned(),
@@ -35,7 +41,7 @@ pub async fn run_core(gateway: &Gateway, filter: &[&str], log: Option<LogSink>) 
         Some(token.to_owned())
     })
     .unwrap();
-    let config = Config {
+    Config {
         agents: BaseUrl::parse(&gateway.url).unwrap(),
         people: BaseUrl::parse(&gateway.people_url).unwrap(),
         lists: vec![List::Core],
@@ -43,8 +49,7 @@ pub async fn run_core(gateway: &Gateway, filter: &[&str], log: Option<LogSink>) 
         timeout: Duration::from_secs(30),
         credentials,
         log,
-    };
-    run(&Registry::standard().unwrap(), &config).await.unwrap()
+    }
 }
 
 pub fn outcomes(report: &Report) -> Vec<(&str, Outcome)> {

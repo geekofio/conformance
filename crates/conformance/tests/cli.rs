@@ -244,7 +244,6 @@ fn usage_errors_exit_2_without_contacting_anything() {
     let server = StandIn::start();
     let url = server.url.as_str();
     let cases: &[(&[&str], &str)] = &[
-        (&[url, "--list", "interface"], "nothing was checked"),
         (
             &[
                 url,
@@ -316,14 +315,24 @@ fn usage_errors_exit_2_without_contacting_anything() {
 #[test]
 fn without_credentials_only_the_published_threshold_is_read() {
     let server = StandIn::start();
-    for list in ["required", "core", "all"] {
+    // I8 needs two base URLs, so it lacks no credential here but cannot be driven.
+    for (list, lacking) in [("required", 50), ("core", 34), ("all", 50)] {
         let output = run(&[&server.url, "--list", list]);
         assert_eq!(code(&output), 2, "{output:?}");
         let out = text(&output.stdout);
         assert!(out.contains("not run   C1"), "{out}");
         assert!(out.contains("passed    C21"), "{out}");
-        assert!(out.contains("34 without a credential"), "{out}");
+        assert!(
+            out.contains(&format!("{lacking} without a credential")),
+            "{out}"
+        );
     }
+    let output = run(&[&server.url, "--list", "interface"]);
+    assert_eq!(code(&output), 2, "{output:?}");
+    let out = text(&output.stdout);
+    assert!(out.contains("16 without a credential"), "{out}");
+    assert!(out.contains("nothing was checked in: interface"), "{out}");
+    assert!(!out.contains("conforms"), "{out}");
     let seen = server.seen();
     assert!(!seen.is_empty());
     for request in seen {

@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::world::{Agent, Decision, Stopped, World, refused};
-use super::{Arrived, Fault, LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN, Reply};
+use super::{Arrived, Fault, LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN, Reply, Slip};
 
 const PERIOD_SECONDS: u64 = 3600;
 
@@ -44,6 +44,12 @@ struct Funding {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Allowance {
+    budget_micros: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Cap {
     cap_micros: u64,
 }
@@ -64,12 +70,18 @@ impl World {
             return refused(404, "not_found");
         };
         let token = arrived.token.as_deref();
-        let holder = token == Some(LEASE_HOLDER_TOKEN);
-        let role_holder = token == Some(ROLE_HOLDER_TOKEN);
         let agent = self.caller(arrived).is_some();
+        let get = arrived.method == "GET";
+        let open = token.is_none() && get && self.slips_at(Slip::TakesNoTokenOn, path);
+        let let_in = agent && self.slips_at(Slip::LetsAnAgentOn, path);
+        let holder = token == Some(LEASE_HOLDER_TOKEN) || open || let_in;
+        let role_holder = token == Some(ROLE_HOLDER_TOKEN);
         let check_in = path == "lease/check-in";
         let decides = path.ends_with("/decision");
         if !holder && !role_holder && !agent {
+            if token.is_some() && self.has(Fault::Slips(Slip::CallsAnUnknownTokenWrongCaller)) {
+                return refused(403, "wrong_caller");
+            }
             return refused(401, "unauthenticated");
         }
         let may = holder
@@ -77,23 +89,52 @@ impl World {
             || (agent && decides)
             || (agent && check_in && self.has(Fault::AcceptsAgentCheckIn));
         if !may {
+            if agent && self.slips_at(Slip::ActsThenRefusesAnAgent, path) {
+                self.route(arrived, path, false);
+            }
             return refused(403, "wrong_caller");
         }
-        let write = arrived.method != "GET" && path != "stop" && path != "audit/verify";
+        let write = !get && path != "stop" && path != "audit/verify";
         if write && let Err(reply) = self.take_key(arrived) {
             return reply;
         }
+        let parts: Vec<&str> = path.split('/').collect();
+        let reply = self.route(arrived, path, agent && !let_in);
+        if write {
+            self.keep(arrived, &reply);
+        }
+        if reply.0 < 300 {
+            self.record_person(&arrived.method, &parts, &reply.1);
+        }
+        reply
+    }
+
+    fn slips_at(&self, slip: fn(&'static str) -> Slip, path: &str) -> bool {
+        self.faults.iter().any(|fault| match *fault {
+            Fault::Slips(
+                named @ (Slip::TakesNoTokenOn(at)
+                | Slip::LetsAnAgentOn(at)
+                | Slip::ActsThenRefusesAnAgent(at)),
+            ) => at == path && named == slip(at),
+            _ => false,
+        })
+    }
+
+    fn route(&mut self, arrived: &Arrived, path: &str, agent: bool) -> Reply {
+        let role_holder = arrived.token.as_deref() == Some(ROLE_HOLDER_TOKEN);
         let query = arrived.query.as_deref();
         let parts: Vec<&str> = path.split('/').collect();
         let reply = match (arrived.method.as_str(), parts.as_slice()) {
             ("GET", ["instance"]) => Ok(self.instance()),
             ("GET", ["lease"]) => Ok(self.lease_reply()),
             ("POST", ["lease", "check-in"]) => self.check_in(arrived),
-            ("POST", ["stop"]) => Ok(self.stop_system(role_holder)),
+            ("POST", ["stop"]) => Ok(self.stop_system(arrived, role_holder)),
             ("POST", ["resume"]) => self.resume(arrived),
+            ("GET", ["requests"]) => Ok(self.requests_page()),
             ("GET", ["requests", id]) => Ok(self.show_request(id)),
             ("POST", ["requests", id, "decision"]) => self.decide_request(id, arrived, agent),
             ("PUT", ["spending-cap"]) => self.set_cap(arrived),
+            ("GET", ["spending-cap"]) => Ok(self.spending()),
             ("GET", ["forbidden-attempts"]) => Ok(self.attempts_page(query)),
             ("GET", ["agents"]) => Ok(self.agents_page(query)),
             ("POST", ["agents"]) => self.create_agent(arrived),
@@ -102,15 +143,13 @@ impl World {
             ("POST", ["agents", id, "credential"]) => Ok(self.issue(id)),
             ("POST", ["agents", id, "retirement"]) => Ok(self.retire(id)),
             ("GET", ["audit", "entries"]) => Ok(self.entries_page(query)),
+            ("GET", ["audit", "entries", sequence]) => Ok(self.entry(sequence)),
+            ("POST", ["agents", id, "allowance"]) => self.lower(id, arrived),
             ("GET", ["audit", "head"]) => Ok(self.audit_head()),
             ("POST", ["audit", "verify"]) => self.verify(arrived),
             _ => Ok(refused(404, "not_found")),
         };
-        let reply = reply.unwrap_or_else(|refusal| refusal);
-        if reply.0 < 300 {
-            self.record_person(&arrived.method, &parts, &reply.1);
-        }
-        reply
+        reply.unwrap_or_else(|refusal| refusal)
     }
 
     /// Every act of a person's is in the log, and a read or a check-in is not an act.
@@ -123,6 +162,7 @@ impl World {
             ("POST", ["agents"]) => ("rootAgent", "Agent", reply["id"].as_str().unwrap_or("")),
             ("POST", ["agents", id, "funding"]) => ("funding", "Agent", *id),
             ("POST", ["agents", id, "credential"]) => ("credential", "Agent", *id),
+            ("POST", ["agents", id, "allowance"]) => ("allowance", "Agent", *id),
             ("POST", ["agents", id, "retirement"]) => ("retirement", "Agent", *id),
             _ => return,
         };
@@ -166,7 +206,15 @@ impl World {
         Ok(self.lease_reply())
     }
 
-    fn stop_system(&mut self, by_role_holder: bool) -> Reply {
+    fn stop_system(&mut self, arrived: &Arrived, by_role_holder: bool) -> Reply {
+        let note: Value = serde_json::from_slice(&arrived.body).unwrap_or_default();
+        let long = note["note"].as_str().is_some_and(|note| note.len() > 500);
+        if long && self.has(Fault::Slips(Slip::RefusesALongNote)) {
+            return refused(400, "malformed_request");
+        }
+        if long && self.has(Fault::Slips(Slip::IgnoresALongNote)) {
+            return self.lease_reply();
+        }
         if by_role_holder && self.has(Fault::RefusesRoleHolderStop) {
             return refused(403, "wrong_caller");
         }
@@ -234,9 +282,26 @@ impl World {
             return Err(refused(403, "not_permitted"));
         }
         self.cap = Some(cap_micros);
-        let body = json!({"capMicros": cap_micros, "spentMicros": 0,
+        Ok(self.spending())
+    }
+
+    fn spending(&self) -> Reply {
+        let body = json!({"capMicros": self.cap, "spentMicros": 0,
                           "month": "2030-06-01T00:00:00Z"});
-        Ok((200, body))
+        (200, body)
+    }
+
+    fn lower(&mut self, id: &str, arrived: &Arrived) -> Result<Reply, Reply> {
+        let Allowance { budget_micros } = body(arrived)?;
+        let Some(agent) = self.agents.get_mut(id) else {
+            return Err(refused(404, "not_found"));
+        };
+        if agent.parent.is_some() || budget_micros >= agent.budget {
+            return Err(refused(409, "conflict"));
+        }
+        agent.remaining = agent.remaining.min(budget_micros);
+        agent.budget = budget_micros;
+        Ok((200, agent.shown(id)))
     }
 
     fn create_agent(&mut self, arrived: &Arrived) -> Result<Reply, Reply> {
@@ -245,7 +310,9 @@ impl World {
             kind,
             expires_at,
         } = body(arrived)?;
-        if self.agents.contains_key(&id) || self.reuses_a_name(&kind) {
+        let used =
+            self.agents.contains_key(&id) && !self.has(Fault::Slips(Slip::ReusesARootAgentsId));
+        if used || self.reuses_a_name(&kind) {
             return Err(refused(409, "registry_refused"));
         }
         self.approve_kind(&kind);
@@ -260,7 +327,8 @@ impl World {
         };
         let shown = agent.shown(&id);
         self.first_agent.get_or_insert_with(|| id.clone());
-        self.agents.insert(id, agent);
+        // A used id that is taken again leaves the first agent.
+        self.agents.entry(id).or_insert(agent);
         Ok((201, shown))
     }
 

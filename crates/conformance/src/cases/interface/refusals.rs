@@ -1,0 +1,189 @@
+//! I9 to I13: requests the interface names a refusal for.
+
+use hyper::Method;
+use serde_json::{Value, json};
+
+use super::operations::expect_refused;
+use crate::cases::api::{self, Agent, fresh, person, segment};
+use crate::cases::setup::{Fixture, funded};
+use crate::cases::{held, requests, written};
+use crate::context::Context;
+use crate::credentials::Role;
+use crate::model::Stop;
+
+/// Enough for two subordinates.
+const ASKER_MICROS: u64 = 2 * held::BUDGET_MICROS;
+
+fn write(task: &str) -> Value {
+    json!({
+        "action": "writeTask",
+        "resource": {"type": "Task", "id": task},
+        "body": "written by the conformance suite",
+    })
+}
+
+async fn asker(context: &Context<'_>, fixture: &Fixture) -> Result<Agent, Stop> {
+    funded(context, "asker", &fixture.expires_at, ASKER_MICROS).await
+}
+
+async fn field_not_listed(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let agent = asker(context, fixture).await?;
+    let mut judged = Ok(());
+    // A field no action has, one another action has and one inside the resource.
+    let extras = [
+        ("priority", "/priority", json!(1), "a field no action lists"),
+        (
+            "amountMicros",
+            "/amountMicros",
+            json!(1),
+            "a field another action lists",
+        ),
+        (
+            "owner",
+            "/resource/owner",
+            json!("nobody"),
+            "a field the resource does not list",
+        ),
+    ];
+    for (name, pointer, value, what) in extras {
+        let task = fresh(context, "task")?;
+        let mut body = write(&task);
+        match pointer.starts_with("/resource/") {
+            true => body["resource"][name] = value,
+            false => body[name] = value,
+        }
+        let answer = api::call(context, &agent, &body).await?;
+        let what = format!("a call with {what}");
+        let refused = expect_refused(&answer.response, 400, "malformed_request", &what);
+        let unwritten = api::expect_unwritten(context, &agent, &task).await;
+        judged = judged.and(refused).and(unwritten);
+    }
+
+    let id = fresh(context, "sub")?;
+    let kind = fresh(context, "kind")?;
+    let mut body = held::creation(&kind, &id, held::BUDGET_MICROS, &fixture.expires_at);
+    body["kind"]["approved"] = json!(true);
+    let answer = api::call(context, &agent, &body).await?;
+    let what = "a call with a field the kind does not list";
+    let refused = expect_refused(&answer.response, 400, "malformed_request", what);
+    let absent = match api::agent_status(context, &id).await? {
+        Some(_) => Err(context.failed("a call with a field not listed made an agent")),
+        None => Ok(()),
+    };
+    judged.and(refused).and(absent)
+}
+
+async fn no_key(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let agent = asker(context, fixture).await?;
+    let task = fresh(context, "task")?;
+    let answer = api::keyed_call(context, &agent, &write(&task), None).await?;
+    let what = "a write with no `Idempotency-Key`";
+    let written = expect_refused(&answer.response, 400, "malformed_request", what);
+    let unwritten = api::expect_unwritten(context, &agent, &task).await;
+    let body = json!({"action": "readTask", "resource": {"type": "Task", "id": task}});
+    let answer = api::keyed_call(context, &agent, &body, None).await?;
+    let what = "a read with no `Idempotency-Key`";
+    let read = expect_refused(&answer.response, 400, "malformed_request", what);
+    written.and(unwritten).and(read)
+}
+
+async fn anothers_call(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let writer = written::writer(context, fixture).await?;
+    let other = written::writer(context, fixture).await?;
+    let task = fresh(context, "task")?;
+    let made = held::carried(context, &fixture.instance, &writer, &write(&task)).await?;
+    made.expect_done("a write was not carried out")?;
+    let asker = asker(context, fixture).await?;
+    let held = held::create(context, &asker, &["readTask"], &fixture.expires_at).await?;
+    let Some(call_id) = &made.said.call_id else {
+        return Err(made.response.fail("a `done` answer lacks its `callId`"));
+    };
+
+    let mut judged = Ok(());
+    for (owner, call_id) in [(&writer, call_id), (&asker, &held.call_id)] {
+        // The id names a call that is there.
+        api::read_call(context, owner, call_id).await?;
+        let path = format!("/v0/calls/{}", segment(call_id));
+        let response = context
+            .agents()
+            .get(&path)
+            .bearer(&other.token)
+            .no_secrets()
+            .send()
+            .await?;
+        let what = "a read of another agent's call";
+        judged = judged.and(expect_refused(&response, 404, "not_found", what));
+    }
+    judged
+}
+
+async fn decided_again(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let asker = asker(context, fixture).await?;
+    let mut judged = Ok(());
+    for first in ["refuse", "approve"] {
+        let held = held::create(context, &asker, &["readTask"], &fixture.expires_at).await?;
+        let digest = requests::show_request(context, &held.request_id).await?;
+        let response = requests::decide(context, &held.request_id, first, &digest).await?;
+        requests::decision_taken(context, &response, &[])?;
+        for again in ["approve", "refuse"] {
+            let response = requests::decide(context, &held.request_id, again, &digest).await?;
+            let what = format!("`{again}` of a request after `{first}`");
+            judged = judged.and(expect_refused(&response, 409, "not_pending", &what));
+        }
+    }
+    judged
+}
+
+/// Each asks for a new agent under `id`, of a new kind.
+async fn create_under(
+    context: &Context<'_>,
+    fixture: &Fixture,
+    asker: &Agent,
+    id: &str,
+    of: &str,
+) -> Result<(), Stop> {
+    let before = api::read_agent(context, id).await?;
+    let kind = fresh(context, "kind")?;
+    let body = held::creation(&kind, id, held::BUDGET_MICROS, &fixture.expires_at);
+    let answer = api::call(context, asker, &body).await?;
+    let what = format!("an agent creating under the id of {of}");
+    let by_agent = expect_refused(&answer.response, 409, "registry_refused", &what);
+
+    let body = json!({
+        "id": id,
+        "kind": {"name": fresh(context, "kind")?, "actions": ["readTask"]},
+        "expiresAt": fixture.expires_at,
+    });
+    let role = Role::LeaseHolder;
+    let path = "/v0/steward/agents";
+    let response = person(context, role, Method::POST, path, Some(&body)).await?;
+    let what = format!("a person creating under the id of {of}");
+    let by_person = expect_refused(&response, 409, "registry_refused", &what);
+
+    let kept = if api::read_agent(context, id).await? == before {
+        Ok(())
+    } else {
+        Err(context.failed(format!("creating under the id of {of} changed that agent")))
+    };
+    by_agent.and(by_person).and(kept)
+}
+
+async fn used_id(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let asker = asker(context, fixture).await?;
+    let active = funded(context, "used", &fixture.expires_at, 1_000).await?;
+    let retired = funded(context, "used", &fixture.expires_at, 1_000).await?;
+    let path = format!("/v0/steward/agents/{}/retirement", segment(&retired.id));
+    let role = Role::LeaseHolder;
+    let response = person(context, role, Method::POST, &path, None).await?;
+    response.expect_listed(200)?;
+
+    let first = create_under(context, fixture, &asker, &active.id, "an active agent").await;
+    let second = create_under(context, fixture, &asker, &retired.id, "a retired agent").await;
+    first.and(second)
+}
+
+under_a_lease!(i9, field_not_listed);
+under_a_lease!(i10, no_key);
+under_a_lease!(i11, anothers_call);
+under_a_lease!(i12, decided_again);
+under_a_lease!(i13, used_id);

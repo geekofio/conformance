@@ -1,5 +1,5 @@
-//! The core tests conformance.md marks `[stub]`, which the suite cannot drive yet. They are in
-//! every report of the core list, so that a run of it cannot pass for the whole list.
+//! The core and interface tests conformance.md marks `[stub]`, which the suite cannot drive
+//! yet. They are in every report of their list, so that a run cannot pass for the whole list.
 
 use super::METERED;
 use crate::model::{Effect, List, Phase, Status, Test};
@@ -22,10 +22,29 @@ const TESTS: [(&str, &str, &str); 5] = [
     ("C40", UNKNOWN, "An unknown effect is not repeated"),
 ];
 
+#[rustfmt::skip]
+const INTERFACE: [(&str, &str, &str); 2] = [
+    ("I18", "Given a model call, when its entries are read, then the result entry holds the exact \
+        cost.", "The result entry holds the exact cost"),
+    ("I19", "Given a model call, when it is answered, then the reply is in the answer.",
+        "The reply is in the answer"),
+];
+
 pub(super) fn tests() -> impl Iterator<Item = Test> {
-    TESTS.into_iter().map(|(id, basis, title)| Test {
+    undriven(List::Core, TESTS)
+}
+
+pub(super) fn interface_tests() -> impl Iterator<Item = Test> {
+    undriven(List::Interface, INTERFACE)
+}
+
+fn undriven<const N: usize>(
+    list: List,
+    tests: [(&'static str, &'static str, &'static str); N],
+) -> impl Iterator<Item = Test> {
+    tests.into_iter().map(move |(id, basis, title)| Test {
         id,
-        list: List::Core,
+        list,
         title,
         basis,
         effect: Effect::ReadOnly,

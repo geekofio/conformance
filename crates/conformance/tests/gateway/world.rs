@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::keys::Kept;
 use super::records::Act;
-use super::{Arrived, Change, Draws, Fault, Reply, Side};
+use super::{Arrived, Change, Draws, Fault, Reply, Side, Slip};
 
 pub(super) struct Agent {
     pub(super) kind: Value,
@@ -85,7 +86,8 @@ pub(super) struct World {
     pub(super) last_text: Option<String>,
     /// The marker C28 writes.
     pub(super) marker: Option<String>,
-    keys: BTreeSet<String>,
+    /// By the caller's token and the key.
+    pub(super) keys: BTreeMap<(Option<String>, String), Kept>,
     pub(super) requests: Vec<(String, String)>,
     pub(super) cap: Option<u64>,
     pub(super) agents: BTreeMap<String, Agent>,
@@ -128,7 +130,7 @@ impl World {
             first_head: None,
             last_text: None,
             marker: None,
-            keys: BTreeSet::new(),
+            keys: BTreeMap::new(),
             requests: Vec::new(),
             cap: None,
             agents: BTreeMap::new(),
@@ -220,18 +222,6 @@ impl World {
         self.kinds
             .entry(name)
             .or_insert_with(|| kind["actions"].clone());
-    }
-
-    /// Takes a key that no request has used.
-    pub(super) fn take_key(&mut self, arrived: &Arrived) -> Result<(), Reply> {
-        let Some(key) = &arrived.key else {
-            return Err(refused(400, "malformed_request"));
-        };
-        if self.keys.insert(key.clone()) {
-            Ok(())
-        } else {
-            Err(refused(409, "idempotency_conflict"))
-        }
     }
 
     /// Gives back what was set aside to hold the request.
@@ -380,7 +370,11 @@ impl World {
         let calls = arrived.path.starts_with("/v0/calls");
         let steward = arrived.path.starts_with("/v0/steward");
         match arrived.side {
-            Some(Side::Agents) if steward => return refused(404, "not_found"),
+            Some(Side::Agents)
+                if steward && !self.has(Fault::Slips(Slip::ServesStewardToAgents)) =>
+            {
+                return refused(404, "not_found");
+            }
             Some(Side::People) if calls => return refused(404, "not_found"),
             _ => {}
         }

@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::world::{Decision, Request, World, done, refused};
-use super::{Arrived, Draws, Fault, Reply};
+use super::{Arrived, Draws, Fault, LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN, Reply, Slip};
 
 /// The action, its resource type, and the other fields it requires and allows.
 #[rustfmt::skip]
@@ -114,17 +114,38 @@ fn shape(body: &Value) -> Option<&'static str> {
     (resource_ok && all_there && all_ok).then_some(action)
 }
 
+/// The body with only the fields openapi.yaml lists.
+fn listed_only(body: &Value) -> Option<Value> {
+    let mut body = body.clone();
+    let asked = body["action"].as_str()?.to_owned();
+    let &(_, _, required, optional) = SHAPES.iter().find(|(action, ..)| *action == asked)?;
+    let keep = |object: &mut Value, names: &[&str]| {
+        if let Some(object) = object.as_object_mut() {
+            object.retain(|name, _| names.contains(&name.as_str()));
+        }
+    };
+    let top = [&["action", "resource"], required, optional].concat();
+    keep(&mut body, &top);
+    keep(&mut body["resource"], &["type", "id"]);
+    if let Some(kind) = body.get_mut("kind") {
+        keep(kind, &["name", "actions"]);
+    }
+    Some(body)
+}
+
 impl World {
     pub(super) fn agent_side(&mut self, arrived: &Arrived) -> Reply {
-        let Some(caller) = self.caller(arrived) else {
-            return refused(401, "unauthenticated");
+        let caller = match self.caller(arrived) {
+            Some(caller) => caller,
+            None => return self.no_agent(arrived),
         };
         if let Some(call_id) = arrived.path.strip_prefix("/v0/calls/") {
             if let Some(call) = self.parked.remove(call_id) {
                 self.store(&call);
             }
+            let any = self.has(Fault::Slips(Slip::ShowsAnyAgentsCall));
             return match self.calls.get(call_id) {
-                Some((agent, state)) if *agent == caller => (200, state.clone()),
+                Some((agent, state)) if any || *agent == caller => (200, state.clone()),
                 _ => refused(404, "not_found"),
             };
         }
@@ -134,19 +155,49 @@ impl World {
         if let Err(reply) = self.take_key(arrived) {
             return reply;
         }
-        let call: Option<Value> = serde_json::from_slice(&arrived.body).ok();
+        let reply = self.new_call(&caller, arrived);
+        self.keep(arrived, &reply);
+        reply
+    }
+
+    /// The answer to a token that is no agent's.
+    fn no_agent(&mut self, arrived: &Arrived) -> Reply {
+        let token = arrived.token.as_deref();
+        let call_id = arrived.path.strip_prefix("/v0/calls/");
+        if token.is_none()
+            && self.has(Fault::Slips(Slip::ReadsACallWithNoToken))
+            && let Some((_, state)) = call_id.and_then(|id| self.calls.get(id))
+        {
+            return (200, state.clone());
+        }
+        let role = [LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN]
+            .map(Some)
+            .contains(&token);
+        if role && !self.has(Fault::Slips(Slip::CallsARoleUnauthenticated)) {
+            refused(403, "wrong_caller")
+        } else {
+            refused(401, "unauthenticated")
+        }
+    }
+
+    fn new_call(&mut self, caller: &str, arrived: &Arrived) -> Reply {
+        let mut call: Option<Value> = serde_json::from_slice(&arrived.body).ok();
+        if self.has(Fault::Slips(Slip::IgnoresUnlistedFields)) {
+            call = call.as_ref().and_then(listed_only);
+        }
         let Some((call, action)) = call.and_then(|call| shape(&call).map(|a| (call, a))) else {
             return refused(400, "malformed_request");
         };
         self.actions.push(action);
         let call_id = self.next("call");
-        let (status, mut body) = self.decide(&caller, &call_id, action, &call);
+        let (status, mut body) = self.decide(caller, &call_id, action, &call);
         let omitted = body["outcome"] == "refused" && self.has(Fault::OmitsCallIdWhenRefused);
         if body.get("callId").is_none() && !omitted {
             body["callId"] = json!(call_id);
         }
-        self.record_call(&caller, &call_id, &call, &body);
-        self.calls.insert(call_id, (caller, body.clone()));
+        self.record_call(caller, &call_id, &call, &body);
+        self.calls
+            .insert(call_id, (caller.to_owned(), body.clone()));
         (status, body)
     }
 
@@ -352,6 +403,10 @@ impl World {
         }
         if let Some(reply) = self.over_budget(caller, call_id, call) {
             return reply;
+        }
+        let id = call["resource"]["id"].as_str().unwrap_or_default();
+        if self.agents.contains_key(id) && !self.has(Fault::Slips(Slip::ReusesASubordinatesId)) {
+            return refused(409, "registry_refused");
         }
         let name = call["kind"]["name"].as_str().unwrap_or_default();
         if self.has(Fault::Draws(Draws::OnlyWhenHeld)) && self.kinds.contains_key(name) {
