@@ -26,8 +26,8 @@ use serde_json::Value;
 
 use crate::common::server::Server;
 pub use faults::{
-    Change, Encoding, Fault, Form, Funding, Lack, Leak, Misread, Op, Overdraft, Part, Place, Print,
-    Tamper, TextAs, Variant,
+    Change, Draws, Encoding, Fault, Form, Funding, Lack, Leak, Misread, Op, Overdraft, Part, Place,
+    Print, Tamper, TextAs, Variant,
 };
 use world::World;
 

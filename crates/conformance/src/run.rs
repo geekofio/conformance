@@ -139,7 +139,7 @@ fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
         Some(request) => Verdict::stopped(Stop::not_built().at(request)),
         None => Verdict {
             outcome: Outcome::Passed,
-            reason: None,
+            reason: record.note.get().map(|note| (*note).to_owned()),
             request: None,
             gap: None,
         },

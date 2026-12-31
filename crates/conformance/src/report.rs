@@ -21,7 +21,8 @@
 //! }
 //! ```
 //!
-//! `run` is there only with --run-time. `reason` and `request` are null when there is none.
+//! `run` is there only with --run-time. `reason` and `request` are null when there is none. The
+//! `reason` of a passed test is a note on what it did not find.
 //! `nothingChecked` names each selected list in which no test passed or failed. `notDrivable`
 //! counts the selected tests the suite cannot drive yet: they were not checked, and are not held
 //! against the gateway. `incomplete` counts the selected tests that got no verdict in this run,

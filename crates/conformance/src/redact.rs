@@ -137,8 +137,8 @@ impl Redactor {
         }
     }
 
-    /// Redacts, escapes characters that can rewrite a terminal line, then cuts to `max` characters.
-    pub(crate) fn clean(&self, text: &str, max: usize) -> String {
+    /// `text` with every registered value in it replaced by a marker.
+    pub(crate) fn mask_matches(&self, text: &str) -> String {
         // Every match is found in the text as given, overlapping ones too. Replacing one secret
         // at a time would let a short one match inside the marker or split a longer one.
         let mut covered = vec![false; text.len()];
@@ -161,6 +161,12 @@ impl Redactor {
             }
             inside = covered[at];
         }
+        redacted
+    }
+
+    /// Redacts, escapes characters that can rewrite a terminal line, then cuts to `max` characters.
+    pub(crate) fn clean(&self, text: &str, max: usize) -> String {
+        let redacted = self.mask_matches(text);
         let mut out = String::new();
         for (count, c) in redacted.chars().enumerate() {
             if count == max {

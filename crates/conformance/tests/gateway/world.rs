@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::records::Act;
-use super::{Arrived, Change, Fault, Reply, Side};
+use super::{Arrived, Change, Draws, Fault, Reply, Side};
 
 pub(super) struct Agent {
     pub(super) kind: Value,
@@ -301,6 +301,9 @@ impl World {
             Some(Change::Status) => agent.status = "suspended",
             Some(Change::Time) => agent.expires_at = "tomorrow".to_owned(),
             _ => {}
+        }
+        if self.faults.contains(&Fault::Draws(Draws::Nothing)) {
+            charged = 0;
         }
         let kind = request.kind.clone();
         let payload = request.payload.clone();

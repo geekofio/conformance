@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::world::{Decision, Request, World, done, refused};
-use super::{Arrived, Fault, Reply};
+use super::{Arrived, Draws, Fault, Reply};
 
 /// The action, its resource type, and the other fields it requires and allows.
 #[rustfmt::skip]
@@ -352,6 +352,15 @@ impl World {
         }
         if let Some(reply) = self.over_budget(caller, call_id, call) {
             return reply;
+        }
+        let name = call["kind"]["name"].as_str().unwrap_or_default();
+        if self.has(Fault::Draws(Draws::OnlyWhenHeld)) && self.kinds.contains_key(name) {
+            let request_id = self.file(caller, call_id, call);
+            self.carry_out(&request_id);
+            if let Some(parent) = self.agents.get_mut(caller) {
+                parent.remaining += call["budgetMicros"].as_u64().unwrap_or_default();
+            }
+            return done(call_id, "createSubordinate", json!({}));
         }
         let request_id = self.file(caller, call_id, call);
         if self.has(Fault::ReservesWhileHeld)

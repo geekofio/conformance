@@ -38,6 +38,17 @@ pub(super) fn written_as(text: &str, form: TextAs) -> String {
         TextAs::Base64Url => base64(text, true, false),
         TextAs::Base64OfALongerText => base64(&format!("it said {text}."), false, true),
         TextAs::Hex => text.bytes().map(|b| format!("{b:02x}")).collect(),
+        TextAs::MixedCase => text
+            .chars()
+            .enumerate()
+            .map(|(at, c)| {
+                if at % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect(),
     }
 }
 

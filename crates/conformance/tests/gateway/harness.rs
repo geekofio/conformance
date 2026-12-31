@@ -85,6 +85,38 @@ pub async fn caught(fault: Fault, ids: &[&str], reason: &str) {
     assert_eq!(gateway.lease_state(), "current");
 }
 
+/// `caught`, running only `among`, which holds every test that reaches what the fault changes.
+pub async fn caught_among(fault: Fault, among: &[&str], ids: &[&str], reason: &str) {
+    let gateway = Gateway::start(&[fault]);
+    let report = run_core(&gateway, among, None).await;
+    assert_eq!(report.tests.len(), among.len(), "{report:#?}");
+    for (id, outcome) in outcomes(&report) {
+        let expected = if ids.contains(&id) {
+            Outcome::Failed
+        } else {
+            Outcome::Passed
+        };
+        assert_eq!(outcome, expected, "{fault:?} {id}: {report:#?}");
+    }
+    assert!(ids.iter().all(|id| among.contains(id)));
+    assert_eq!(report.exit_code(), 1);
+    let failed = report.tests.iter().find(|t| t.id == ids[0]).unwrap();
+    let given = failed.reason.as_deref().unwrap();
+    assert!(given.contains(reason), "{fault:?}: {given}");
+    assert_eq!(gateway.lease_state(), "current");
+}
+
+/// One fault to a test, each run among the tests named first.
+#[allow(unused_macros)]
+macro_rules! faults_among {
+    ($among:ident: $($name:ident: $fault:expr => $($id:literal)+, $reason:literal;)*) => {$(
+        #[tokio::test(flavor = "current_thread")]
+        async fn $name() {
+            gateway::harness::caught_among($fault, &$among, &[$($id),+], $reason).await;
+        }
+    )*};
+}
+
 /// The named tests are errored and no other.
 pub async fn unjudged(fault: Fault, ids: &[&str]) {
     let gateway = Gateway::start(&[fault]);
@@ -95,6 +127,7 @@ pub async fn unjudged(fault: Fault, ids: &[&str]) {
 }
 
 /// One fault to a test, each with the tests it fails.
+#[allow(unused_macros)]
 macro_rules! faults {
     ($($name:ident: $fault:expr => $($id:literal)+, $reason:literal;)*) => {$(
         #[tokio::test(flavor = "current_thread")]

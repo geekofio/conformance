@@ -156,6 +156,10 @@ pub enum Fault {
     /// `writeFinding` outside the kind is refused with this status and reason.
     RefusesOutsideTheKindAs(u16, &'static str),
     Reads(Misread),
+    /// What a carried-out subordinate takes from its parent is wrong.
+    Draws(Draws),
+    /// Conforming: a write over a text is answered `allowed` and lands a moment later.
+    AllowsOverwrites,
     /// Once C28 has written its marker, answers to `call` and to the lease's reads hold it.
     EchoesTheMarker(TextAs),
 }
@@ -225,6 +229,15 @@ pub enum Misread {
     Dropped,
     /// The write is made once the agent reads its call.
     OnlyOnceTheCallIsRead,
+    /// A write over a text is answered `done` and not made.
+    KeepsTheFirst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Draws {
+    Nothing,
+    /// A subordinate of an approved kind is made at once, and takes nothing.
+    OnlyWhenHeld,
 }
 
 /// What a call's entry gets wrong.
@@ -246,6 +259,8 @@ pub enum TextAs {
     Base64Url,
     Base64OfALongerText,
     Hex,
+    /// Every other letter a capital, which no mask is made for.
+    MixedCase,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

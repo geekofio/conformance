@@ -86,9 +86,9 @@ faults! {
     carries_out_another_kind:
         Fault::CarriesOutAnother(Change::Kind) => "C17", "not what was shown";
     carries_out_another_budget:
-        Fault::CarriesOutAnother(Change::Budget) => "C17", "not what was shown";
+        Fault::CarriesOutAnother(Change::Budget) => "C17" "C33", "not what was shown";
     takes_more_than_was_shown:
-        Fault::CarriesOutAnother(Change::Charge) => "C17", "did not give what was shown";
+        Fault::CarriesOutAnother(Change::Charge) => "C17" "C33", "did not give what was shown";
     reports_something_else_as_done:
         Fault::CarriesOutAnother(Change::Result) => "C17", "says was done";
 

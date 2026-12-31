@@ -39,6 +39,8 @@ pub struct Context<'a> {
 pub(crate) struct Record {
     /// The first request answered `no_executor`.
     pub(crate) not_built: OnceCell<RequestLine>,
+    /// What a test that passes did not find.
+    pub(crate) note: OnceCell<&'static str>,
     /// The first failure and the first error from before that request.
     pub(crate) failed: OnceCell<Stop>,
     pub(crate) errored: OnceCell<Stop>,
@@ -106,6 +108,11 @@ impl<'a> Context<'a> {
         self.record.note(Stop::errored(reason))
     }
 
+    /// Said with the verdict if the test passes. The first is kept.
+    pub(crate) fn note(&self, text: &'static str) {
+        let _ = self.record.note.set(text);
+    }
+
     /// The token for a role the test declared in `Test::needs`.
     pub fn credential(&self, role: Role) -> Result<&'a Secret, Stop> {
         let name = role.name();
@@ -156,8 +163,8 @@ impl<'a> Context<'a> {
         Secret::new(value)
     }
 
-    /// Keeps a written text out of every later output: each form of it is redacted, and no
-    /// body that holds it in any form the suite searches for is logged.
+    /// Keeps a written text out of every later output: each form of it is redacted, and a
+    /// body that holds it in a form that cannot be is not logged.
     pub(crate) fn written_text(&self, text: &str) {
         for form in search::text_forms(text) {
             self.secret(&form);
@@ -208,16 +215,21 @@ impl<'a> Context<'a> {
             self.log("body withheld: a declared secret field is not there");
             return;
         }
-        let written = self.written.borrow();
-        if written.iter().any(|text| search::holds_text(body, text)) {
-            self.log("body withheld: it holds a written text");
-            return;
-        }
         // Writing JSON out afresh removes optional escapes that would hide a secret.
         let text = match json {
             Some(json) => json.to_string(),
             None => String::from_utf8_lossy(body).into_owned(),
         };
+        // A written text can come back in a form that masking does not know.
+        let masked = self.redactor.mask_matches(&text);
+        let mut written = self.written.borrow().clone().into_iter();
+        if written.any(|text| search::holds_text(masked.as_bytes(), &text)) {
+            let length = body.len();
+            self.log(&format!(
+                "body withheld: it holds a written text that cannot be masked, {length} bytes"
+            ));
+            return;
+        }
         // Redact the whole body before cutting: a cut could leave part of a secret.
         let excerpt = self.redactor.clean(&text, EXCERPT_CHARS);
         self.write(&format!("body: {excerpt}"));

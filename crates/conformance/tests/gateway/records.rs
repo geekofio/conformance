@@ -95,7 +95,6 @@ impl World {
         }
         for fault in &self.faults {
             match *fault {
-                Fault::Prints(Print::Absent) => return,
                 Fault::Prints(Print::BesideAShared) => {
                     entry["context"]["other"] = json!(keyed("one key", text));
                 }
@@ -105,7 +104,9 @@ impl World {
                 _ => {}
             }
         }
-        entry["context"]["payloadFingerprint"] = json!(print);
+        if !self.has(Fault::Prints(Print::Absent)) {
+            entry["context"]["payloadFingerprint"] = json!(print);
+        }
     }
 
     pub(super) fn store(&mut self, call: &Value) -> u64 {
@@ -116,8 +117,10 @@ impl World {
     }
 
     fn write(&mut self, call_id: &str, action: &str, call: &Value) -> Reply {
+        let kept = self.written.get(&place(call)).map(|(version, _)| *version);
         let version = match self.misread() {
             Some(Misread::Dropped) => 1,
+            Some(Misread::KeepsTheFirst) if kept.is_some() => kept.unwrap_or_default() + 1,
             Some(Misread::OnlyOnceTheCallIsRead) => {
                 self.parked.insert(call_id.to_owned(), call.clone());
                 1
@@ -224,7 +227,10 @@ impl World {
             self.held_acts.insert(request_id, act);
             return (202, body);
         }
-        if self.has_named(Fault::AnswersAllowed, action) {
+        let over = action.starts_with("write") && self.written.contains_key(&place(call));
+        if self.has_named(Fault::AnswersAllowed, action)
+            || (over && self.has(Fault::AllowsOverwrites))
+        {
             self.allowed_acts.push(act);
             let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
             let body = json!({"outcome": "allowed", "callId": call_id, "auditEntry": audit});

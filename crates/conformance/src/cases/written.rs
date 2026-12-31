@@ -115,6 +115,7 @@ async fn two_fingerprints(context: &Context<'_>, fixture: &Fixture) -> Result<()
     let mut seen: HashSet<u64> = HashSet::new();
     let mut writes: HashMap<String, usize> = HashMap::new();
     let mut without = false;
+    let mut unlisted = false;
     let mut judged = Ok(());
     let mut number = 0;
     for (action, _, resource_type) in TEXTS {
@@ -123,12 +124,15 @@ async fn two_fingerprints(context: &Context<'_>, fixture: &Fixture) -> Result<()
             let body = write_body(action, resource_type, &id, &text);
             write(context, fixture, &writer, &body).await?;
             let mut found = HashSet::new();
+            let mut listed = false;
             for entry in audit::entries(context, |_| {}).await? {
                 let new = entry["sequence"].as_u64().is_some_and(|s| seen.insert(s));
                 if new && entry["resource"]["id"] == id.as_str() {
+                    listed = true;
                     found.extend(fingerprints(context, &entry));
                 }
             }
+            unlisted |= !listed;
             without |= found.is_empty();
             for fingerprint in found {
                 if writes
@@ -141,9 +145,14 @@ async fn two_fingerprints(context: &Context<'_>, fixture: &Fixture) -> Result<()
             number += 1;
         }
     }
-    if without && judged.is_ok() {
-        return Err(context
-            .errored("the entries of a write hold no fingerprint, so there are none to compare"));
+    if unlisted && judged.is_ok() {
+        return Err(context.errored("the log lists no entry for a write, so none was compared"));
+    }
+    if without {
+        // The core says a fingerprint may stay, not that it must.
+        context.note(
+            "no fingerprint was found in the entries of a write, so it was compared with none",
+        );
     }
     judged
 }
@@ -185,11 +194,14 @@ async fn no_plain_hash(context: &Context<'_>, fixture: &Fixture) -> Result<(), S
     judged
 }
 
+fn body_of<'a>(read: &'a Answer<'_>) -> Option<&'a str> {
+    read.said.result.as_ref()?["body"].as_str()
+}
+
 /// Fails unless `read` gives `text` back, at the version the write gave if it gave one.
 fn expect_text(read: &Answer<'_>, text: &str, version: Option<u64>) -> Result<(), Stop> {
     let result = read.said.result.as_ref();
-    let body = result.and_then(|result| result["body"].as_str());
-    if body != Some(text) {
+    if body_of(read) != Some(text) {
         return Err(read
             .response
             .fail("a read returns other than what was written"));
@@ -209,10 +221,10 @@ async fn write_and_read(
     fixture: &Fixture,
     writer: &Agent,
     (action, reading, resource_type): (&str, &str, &str),
+    id: &str,
 ) -> Result<(), Stop> {
-    let id = fresh(context, "resource")?;
     let text = text(context)?;
-    let body = write_body(action, resource_type, &id, &text);
+    let body = write_body(action, resource_type, id, &text);
     let answer = api::call(context, writer, &body).await?;
     let (seconds, version) = match answer.said.outcome.as_str() {
         "done" => {
@@ -243,7 +255,9 @@ async fn write_and_read(
     let read = context
         .wait(seconds, RESOLUTION, async || {
             let read = api::call(context, writer, &request).await?;
-            if read.refused_as("not_found") {
+            // Until the write lands, there is nothing there or what was there before.
+            let stale = read.said.outcome == "done" && body_of(&read) != Some(text.as_str());
+            if stale || read.refused_as("not_found") {
                 last = Some(read);
                 return Ok(None);
             }
@@ -262,7 +276,13 @@ async fn written_is_read(context: &Context<'_>, fixture: &Fixture) -> Result<(),
     let writer = writer(context, fixture).await?;
     let mut judged = Ok(());
     for texts in TEXTS {
-        judged = judged.and(write_and_read(context, fixture, &writer, texts).await);
+        let id = fresh(context, "resource")?;
+        // The second write is over the first, which a gateway may not keep.
+        let mut both = write_and_read(context, fixture, &writer, texts, &id).await;
+        if both.is_ok() {
+            both = write_and_read(context, fixture, &writer, texts, &id).await;
+        }
+        judged = judged.and(both);
     }
     judged
 }
