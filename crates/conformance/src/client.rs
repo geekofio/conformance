@@ -66,13 +66,13 @@ impl BaseUrl {
         let host = host.ok_or(BaseUrlError::Invalid)?;
         // The URL type takes any port text, and connects to the default port if it is no u16.
         let port = authority.strip_prefix(host).ok_or(BaseUrlError::Invalid)?;
-        let port_ok = port.is_empty()
-            || port.strip_prefix(':').is_some_and(|digits| {
-                digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok()
-            });
-        if !port_ok {
-            return Err(BaseUrlError::Invalid);
-        }
+        let port = match port.strip_prefix(':') {
+            _ if port.is_empty() => None,
+            Some(digits) if digits.bytes().all(|b| b.is_ascii_digit()) => {
+                Some(digits.parse::<u16>().map_err(|_| BaseUrlError::Invalid)?)
+            }
+            _ => return Err(BaseUrlError::Invalid),
+        };
         let loopback = host.eq_ignore_ascii_case("localhost")
             || host
                 .trim_start_matches('[')
@@ -81,6 +81,11 @@ impl BaseUrl {
                 .is_ok_and(|ip| ip.is_loopback());
         let scheme = if https { "https" } else { "http" };
         let path = uri.path().trim_end_matches('/');
+        // One spelling for one place, so that two base URLs differ only if they lead elsewhere.
+        let mut authority = host.to_ascii_lowercase();
+        if let Some(port) = port.filter(|&port| port != if https { 443 } else { 80 }) {
+            authority = format!("{authority}:{port}");
+        }
         Ok(BaseUrl {
             text: format!("{scheme}://{authority}{path}"),
             https,
@@ -224,6 +229,28 @@ mod tests {
         let url = BaseUrl::parse("https://gateway.invalid:8443/api/").unwrap();
         assert_eq!(url.text, "https://gateway.invalid:8443/api");
         assert!(!url.exposes_tokens());
+    }
+
+    #[test]
+    fn one_place_spelled_two_ways_is_one_base_url() {
+        let parse = |input| BaseUrl::parse(input).unwrap();
+        for (one, other) in [
+            ("https://gateway.invalid", "https://Gateway.Invalid:443/"),
+            (
+                "http://gateway.invalid/api",
+                "HTTP://GATEWAY.invalid:080/api/",
+            ),
+            ("http://[::1]:8080", "http://[::1]:08080"),
+        ] {
+            assert_eq!(parse(one), parse(other), "{other}");
+        }
+        for (one, other) in [
+            ("https://gateway.invalid", "https://gateway.invalid:80"),
+            ("https://gateway.invalid", "http://gateway.invalid"),
+            ("https://gateway.invalid/api", "https://gateway.invalid/API"),
+        ] {
+            assert_ne!(parse(one), parse(other), "{other}");
+        }
     }
 
     #[test]
