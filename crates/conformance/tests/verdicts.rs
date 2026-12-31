@@ -216,7 +216,7 @@ async fn an_incomplete_run_says_how_many_and_why_and_a_failure_still_exits_1() {
     };
     let report = run_on(tests(), &server).await;
     assert_eq!(report.exit_code(), 2);
-    let lines = "not checked: 1 of 4 tests cannot be driven yet\n\
+    let lines = "not checked: 1 of 4 tests cannot be driven\n\
                  incomplete: 2 of 4 tests got no verdict: 1 may not write to this \
                  gateway, 1 without a credential\n";
     assert!(report.to_text().contains(lines), "{}", report.to_text());

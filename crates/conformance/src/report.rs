@@ -112,8 +112,11 @@ impl Incomplete {
     }
 }
 
+/// The lists every gateway must pass.
+const REQUIRED: [List; 2] = [List::Core, List::Interface];
+
 fn required(test: &TestResult) -> bool {
-    matches!(test.list, List::Core | List::Interface)
+    REQUIRED.contains(&test.list)
 }
 
 fn undriven(test: &TestResult) -> bool {
@@ -128,7 +131,7 @@ fn conforms(
     tests: &[TestResult],
     nothing_checked: &[List],
 ) -> bool {
-    let whole = [List::Core, List::Interface]
+    let whole = REQUIRED
         .iter()
         .all(|list| lists.contains(list) && !nothing_checked.contains(list));
     whole
@@ -255,6 +258,23 @@ impl Report {
         (count > 0 && passed).then_some(count)
     }
 
+    /// Why the run does not say that the gateway conforms. Nothing for a run of neither list.
+    fn unconformity(&self) -> String {
+        if !self.lists.iter().any(|list| REQUIRED.contains(list)) {
+            return String::new();
+        }
+        let blocks = |test: &&TestResult| {
+            required(test) && !undriven(test) && test.outcome != Outcome::Passed
+        };
+        match self.tests.iter().filter(blocks).count() {
+            0 => "this run cannot say whether the gateway conforms: it did not run the core and \
+                  interface lists whole\n"
+                .to_owned(),
+            1 => "the gateway does not conform: 1 test blocks it\n".to_owned(),
+            count => format!("the gateway does not conform: {count} tests block it\n"),
+        }
+    }
+
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self).map(|json| json + "\n")
     }
@@ -304,10 +324,14 @@ impl Report {
             let names: Vec<&str> = self.nothing_checked.iter().map(|l| l.name()).collect();
             let _ = writeln!(out, "nothing was checked in: {}", names.join(", "));
         }
+        let no_reference = self.tests.iter().all(|test| test.list != List::Reference);
+        if self.lists.contains(&List::Reference) && no_reference {
+            out.push_str("the reference list has no tests in this suite\n");
+        }
         if self.not_drivable > 0 {
             let _ = writeln!(
                 out,
-                "not checked: {} of {} tests cannot be driven yet",
+                "not checked: {} of {} tests cannot be driven",
                 self.not_drivable,
                 self.tests.len()
             );
@@ -323,12 +347,14 @@ impl Report {
                  {} cannot be driven, so they are not checked",
                 undriven.count()
             );
-        } else if let Some(undriven) = self.undriven_after_passing_core() {
-            let _ = writeln!(
-                out,
-                "the gateway passed every core test the suite can drive; {undriven} core tests \
-                 cannot be driven yet, so they are not checked"
-            );
+        } else {
+            if let Some(undriven) = self.undriven_after_passing_core() {
+                let _ = writeln!(
+                    out,
+                    "the gateway passed every core test the suite can drive; {undriven} core \
+                     tests cannot be driven yet, so they are not checked"
+                );
+            }
         }
         if self.incomplete.total() > 0 {
             let _ = writeln!(
@@ -338,6 +364,9 @@ impl Report {
                 self.tests.len(),
                 self.incomplete.reasons()
             );
+        }
+        if !self.conforms {
+            out.push_str(&self.unconformity());
         }
         if self.lists.contains(&List::Selftest) {
             out.push_str("The self-test says nothing about whether a gateway conforms.\n");

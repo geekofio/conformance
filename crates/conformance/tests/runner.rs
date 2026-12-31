@@ -205,7 +205,7 @@ async fn a_test_that_cannot_be_driven_is_reported_and_does_not_change_the_status
     assert_eq!(both.exit_code(), 0);
     assert_eq!(both.not_drivable, 1);
     assert_eq!(both.incomplete.total(), 0);
-    let line = "not checked: 1 of 2 tests cannot be driven yet\n";
+    let line = "not checked: 1 of 2 tests cannot be driven\n";
     assert!(both.to_text().contains(line), "{}", both.to_text());
     assert!(!both.to_text().contains("incomplete"));
     let json: Value = serde_json::from_str(&both.to_json().unwrap()).unwrap();

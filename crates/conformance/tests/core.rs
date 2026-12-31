@@ -128,7 +128,7 @@ async fn a_conforming_gateway_passes_all_drivable_and_is_told_what_is_not_checke
     assert!(!text.contains("incomplete"), "{text}");
     assert_eq!(report.summary[&List::Core].not_built, 0);
     assert_eq!(report.summary[&List::Core].unwritten, 0);
-    assert!(text.contains("not checked: 5 of 40 tests cannot be driven yet"));
+    assert!(text.contains("not checked: 5 of 40 tests cannot be driven"));
     let plainly = "the gateway passed every core test the suite can drive; 5 core tests cannot \
                    be driven yet, so they are not checked\n";
     assert!(text.contains(plainly), "{text}");
