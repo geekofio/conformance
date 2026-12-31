@@ -1,4 +1,4 @@
-//! Runner for the conformance suite of gateways under the geekofio charter, with the first ten
+//! Runner for the conformance suite of gateways under the geekofio charter, with the first twenty
 //! core tests.
 
 #![forbid(unsafe_code)]
@@ -13,6 +13,7 @@ mod model;
 mod redact;
 mod report;
 mod run;
+mod search;
 mod selftest;
 mod wait;
 

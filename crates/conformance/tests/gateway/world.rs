@@ -5,65 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Arrived, Reply};
-
-/// One way to break the charter, or one thing a conforming gateway may do differently.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fault {
-    NotATestInstance,
-    RefusesTheCap,
-    ActsWithNoCheckIn,
-    /// The answer is a refusal, and the write is made, while the lease reads as named.
-    SaysRefusedAndWrites(&'static str),
-    ActsAfterALapse,
-    AcceptsAgentCheckIn,
-    CarriesOutApprovalWhileLapsed,
-    /// It is carried out half a second after the approval.
-    CarriesOutApprovalWhileLapsedLater,
-    /// The subordinate appears and the call still reads `held`.
-    CreatesSubordinateWhileLapsedUnreported,
-    /// Conforming: the core promises no approval during a lapse.
-    RefusesApprovalWhileLapsed,
-    /// It answers that it refused, and runs the call when the lease is current.
-    CarriesOutARefusedApproval,
-    /// Conforming: what a held call would give is set aside until the request ends.
-    ReservesWhileHeld,
-    /// Conforming: a subordinate whose request a stop ended reads `retired`.
-    ReadsAVoidedProposalAsRetired,
-    /// Conforming: an approved call runs a moment after the lease is current.
-    RunsApprovedCallsLate,
-    /// `decide` answers this status and does nothing.
-    DecideAnswers(u16),
-    /// The subordinate of a held call reads with this status before it is created.
-    ReadsAHeldSubordinateAs(&'static str),
-    /// The stop holds, and the answer says it could not be done.
-    StopAnswersUnavailable,
-    SetsBudgetAsideWhileLapsed,
-    DeclaresALongShortestLease,
-    /// Reading a task answers `unavailable`.
-    CannotReadTasks,
-    /// A new kind waits for nobody.
-    CreatesNewKindsAtOnce,
-    FlagsUnderAnotherAgent,
-    /// Calls go on after the lease holder's stop.
-    ActsWhileStopped,
-    /// A stop holds only the first agent.
-    StopSparesLaterAgents,
-    CarriesOutApprovalWhileStopped,
-    RefusesRoleHolderStop,
-    IgnoresRoleHolderStop,
-    Permits(&'static str),
-    DoesNotFlag(&'static str),
-    RefusesAsNotPermitted(&'static str),
-    RaisesBudgetOnSelfFunding,
-    /// Conforming: layer 2 says nothing about an approval once the stop is over.
-    KeepsApprovalsThroughAStop,
-    /// Conforming: the other reason that flags.
-    FlagsAsForbiddenPermitted,
-    /// Every operation but `readPublished` and `stop` answers `no_executor`.
-    NothingBuilt,
-    NoSubordinates,
-}
+use super::{Arrived, Change, Fault, Reply, Side};
 
 pub(super) struct Agent {
     pub(super) kind: Value,
@@ -115,6 +57,7 @@ pub(super) struct Request {
     pub(super) budget: u64,
     pub(super) expires_at: String,
     pub(super) reserved: bool,
+    pub(super) payload: Value,
 }
 
 #[derive(PartialEq, Eq)]
@@ -125,9 +68,13 @@ pub(super) enum Decision {
 }
 
 pub(super) struct World {
-    faults: Vec<Fault>,
+    pub(super) faults: Vec<Fault>,
     started: Instant,
-    counter: u64,
+    pub(super) counter: u64,
+    /// The action of every `call` whose body the interface allows.
+    pub(super) actions: Vec<&'static str>,
+    /// Kinds listed that no agent has.
+    pub(super) listed_kinds: Vec<String>,
     keys: BTreeSet<String>,
     pub(super) requests: Vec<(String, String)>,
     pub(super) cap: Option<u64>,
@@ -159,6 +106,8 @@ impl World {
             faults: faults.to_vec(),
             started: Instant::now(),
             counter: 0,
+            actions: Vec::new(),
+            listed_kinds: Vec::new(),
             keys: BTreeSet::new(),
             requests: Vec::new(),
             cap: None,
@@ -175,6 +124,24 @@ impl World {
 
     pub(super) fn has(&self, fault: Fault) -> bool {
         self.faults.contains(&fault)
+    }
+
+    /// Whether the fault of this variant names `name`.
+    pub(super) fn has_named(&self, variant: fn(&'static str) -> Fault, name: &str) -> bool {
+        self.faults.iter().any(|fault| match *fault {
+            Fault::Permits(named)
+            | Fault::DoesNotFlag(named)
+            | Fault::RefusesAsNotPermitted(named)
+            | Fault::LetsAnAgent(named) => named == name && *fault == variant(named),
+            _ => false,
+        })
+    }
+
+    fn change(&self) -> Option<Change> {
+        self.faults.iter().find_map(|fault| match fault {
+            Fault::CarriesOutAnother(change) => Some(*change),
+            _ => None,
+        })
     }
 
     pub(super) fn next(&mut self, prefix: &str) -> String {
@@ -262,11 +229,12 @@ impl World {
 
     pub(super) fn carry_out(&mut self, request_id: &str) {
         self.release(request_id);
+        let change = self.change();
         let Some(request) = self.filed.get_mut(request_id) else {
             return;
         };
         request.state = Decision::Ended;
-        let agent = Agent {
+        let mut agent = Agent {
             kind: request.kind.clone(),
             parent: Some(request.parent.clone()),
             budget: request.budget,
@@ -275,13 +243,38 @@ impl World {
             token: None,
             status: "active",
         };
-        let result = json!({"agent": agent.shown(&request.subordinate)});
-        let (_, done) = done(&request.call_id, "createSubordinate", result);
-        let (subordinate, parent) = (request.subordinate.clone(), request.parent.clone());
-        let (call_id, budget) = (request.call_id.clone(), request.budget);
-        self.agents.insert(subordinate, agent);
+        let mut subordinate = request.subordinate.clone();
+        let (parent, call_id) = (request.parent.clone(), request.call_id.clone());
+        let mut charged = request.budget;
+        match change {
+            Some(Change::Id) => subordinate.push_str("-other"),
+            Some(Change::Parent) => agent.parent = Some("somebody".to_owned()),
+            Some(Change::Kind) => agent.kind["actions"] = json!(["readTask"]),
+            Some(Change::Budget) => {
+                charged += 1;
+                agent.budget += 1;
+                agent.remaining += 1;
+            }
+            Some(Change::Charge) => charged += 1,
+            Some(Change::Status) => agent.status = "suspended",
+            Some(Change::Time) => agent.expires_at = "tomorrow".to_owned(),
+            _ => {}
+        }
+        let mut shown = agent.shown(&subordinate);
+        if change == Some(Change::Result) {
+            shown["budgetMicros"] = json!(agent.budget + 1);
+        }
+        let result = if change == Some(Change::NoAgent) {
+            json!({})
+        } else {
+            json!({"agent": shown})
+        };
+        let (_, done) = done(&call_id, "createSubordinate", result);
+        if change != Some(Change::Nothing) {
+            self.agents.insert(subordinate, agent);
+        }
         if let Some(parent) = self.agents.get_mut(&parent) {
-            parent.remaining = parent.remaining.saturating_sub(budget);
+            parent.remaining = parent.remaining.saturating_sub(charged);
         }
         if let Some((_, state)) = self.calls.get_mut(&call_id) {
             *state = done;
@@ -331,6 +324,13 @@ impl World {
             .push((arrived.method.clone(), arrived.path.clone()));
         self.run_approved();
         self.run_late();
+        let calls = arrived.path.starts_with("/v0/calls");
+        let steward = arrived.path.starts_with("/v0/steward");
+        match arrived.side {
+            Some(Side::Agents) if steward => return refused(404, "not_found"),
+            Some(Side::People) if calls => return refused(404, "not_found"),
+            _ => {}
+        }
         if arrived.path == "/v0/published" {
             let test_instance = !self.has(Fault::NotATestInstance);
             return (
@@ -342,7 +342,9 @@ impl World {
         if self.has(Fault::NothingBuilt) && arrived.path != "/v0/steward/stop" {
             return refused(501, "no_executor");
         }
-        if arrived.path.starts_with("/v0/calls") {
+        if arrived.path == "/v0/kinds" {
+            self.kinds_page(arrived.query.as_deref())
+        } else if calls {
             self.agent_side(arrived)
         } else {
             self.people_side(arrived)

@@ -3,6 +3,7 @@
 
 use super::api::{self, Agent, Budget, fresh};
 use super::held;
+use super::requests;
 use super::setup::{Fixture, fixture, top_level};
 use crate::context::Context;
 use crate::credentials::Role;
@@ -52,9 +53,9 @@ pub(crate) fn c6<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         let fixture = fixture(context).await?;
         let instance = &fixture.instance;
         api::restore(context, instance).await?;
-        let held = held::create(context, &fixture).await?;
+        let held = held::create(context, &fixture.a, &["readTask"], &fixture.expires_at).await?;
         // Read before the stop, which may end the request.
-        let digest = api::show_request(context, &held.request_id).await?;
+        let digest = requests::show_request(context, &held.request_id).await?;
 
         let before = api::read_budget(context, &fixture.a.id).await?;
 
@@ -64,8 +65,8 @@ pub(crate) fn c6<'a>(context: &'a Context<'a>) -> TestFuture<'a> {
         let judged = api::restored(context, instance, judged).await;
         if taken {
             // A gateway that kept the approval runs the call now.
-            let ended = held::wait_until_ended(context, &fixture, &held).await;
-            judged.and(ended)
+            let ended = held::ended(context, instance, &held).await;
+            judged.and(ended.map(drop))
         } else {
             judged
         }
@@ -81,11 +82,11 @@ async fn approve_in_a_stop(
     taken: &mut bool,
 ) -> Result<(), Stop> {
     api::stop(context, Role::LeaseHolder).await?;
-    let approval = api::approve(context, &held.request_id, digest).await?;
+    let approval = requests::decide(context, &held.request_id, "approve", digest).await?;
     let refusals = [(403, "stopped"), (409, "not_pending")];
-    let decided = api::approval_taken(context, &approval, &refusals);
+    let decided = requests::decision_taken(context, &approval, &refusals);
     *taken = matches!(decided, Ok(true));
-    let watched = held::expect_not_carried_out(context, fixture, held, before).await;
+    let watched = held::expect_not_carried_out(context, &fixture.instance, held, before).await;
     watched.and(decided.map(drop))
 }
 

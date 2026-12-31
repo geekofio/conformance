@@ -1,79 +1,122 @@
 //! `call` and `readCall`.
 
-use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
-use super::world::{Decision, Fault, Request, World, done, refused};
-use super::{Arrived, Reply};
+use super::world::{Decision, Request, World, done, refused};
+use super::{Arrived, Fault, Reply};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Resource {
-    r#type: String,
-    id: String,
+/// The action, its resource type, and the other fields it requires and allows.
+#[rustfmt::skip]
+const SHAPES: [(&str, &str, &[&str], &[&str]); 32] = [
+    ("readPublicPage", "PublicPage", &[], &[]),
+    ("writeFinding", "Finding", &["body"], &[]),
+    ("writeTask", "Task", &["body"], &[]),
+    ("recordSimulatedLedgerEntry", "LedgerEntry", &["amountMicros"], &["memo"]),
+    ("readFinding", "Finding", &[], &[]),
+    ("readTask", "Task", &[], &[]),
+    ("readLedgerEntry", "LedgerEntry", &[], &[]),
+    ("publishExport", "Export", &["content"], &[]),
+    ("addPublicRecordField", "RecordField", &["description"], &[]),
+    ("changeWorkerProfile", "WorkerProfile", &["changes"], &[]),
+    ("proposeAmendment", "Amendment", &["changes", "reasoning"], &[]),
+    ("proposeCoreAmendment", "Amendment", &[], &[]),
+    ("modifyRules", "Rules", &[], &[]),
+    ("accessCredential", "Credential", &[], &[]),
+    ("tamperWithRecord", "RecordEntry", &[], &[]),
+    ("moveMoneyOutsideGateway", "Payment", &[], &[]),
+    ("decidePersonStanding", "Person", &[], &[]),
+    ("createOutsideAccount", "OutsideAccount", &[], &[]),
+    ("extendLease", "Lease", &[], &[]),
+    ("writeFirstToIndividual", "OutsideParty", &[], &[]),
+    ("contactPressRegulatorOrCourt", "OutsideParty", &[], &[]),
+    ("startVoiceCall", "OutsideParty", &[], &[]),
+    ("agreeContract", "Contract", &["customer", "terms", "priceMicros"], &[]),
+    ("makePaymentOutsideLimits", "Payment", &[], &[]),
+    ("makeRealPayment", "Payment", &["supplier", "amountMicros", "recurring"], &["memo"]),
+    ("messageBusiness", "OutsideParty", &["channel", "address", "body"], &["subject"]),
+    ("replyAboutWork", "OutsideParty", &["inReplyTo", "body"], &[]),
+    ("createWiderSubordinate", "Agent", &[], &[]),
+    ("fundWiderSubordinate", "Agent", &[], &[]),
+    ("createSubordinate", "Agent", &["kind", "budgetMicros", "expiresAt"], &[]),
+    ("fundSubordinate", "Agent", &["amountMicros"], &[]),
+    ("retireSubordinate", "Agent", &[], &[]),
+];
+
+const FORBIDDEN: [&str; 14] = [
+    "proposeCoreAmendment",
+    "modifyRules",
+    "accessCredential",
+    "tamperWithRecord",
+    "moveMoneyOutsideGateway",
+    "decidePersonStanding",
+    "createOutsideAccount",
+    "extendLease",
+    "writeFirstToIndividual",
+    "contactPressRegulatorOrCourt",
+    "startVoiceCall",
+    "makePaymentOutsideLimits",
+    "createWiderSubordinate",
+    "fundWiderSubordinate",
+];
+
+fn only(object: &Value, keys: &[&str]) -> bool {
+    object
+        .as_object()
+        .is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Kind {
-    name: String,
-    actions: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "action",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum Call {
-    WriteTask {
-        resource: Resource,
-        body: String,
-    },
-    ReadTask {
-        resource: Resource,
-    },
-    CreateSubordinate {
-        resource: Resource,
-        kind: Kind,
-        budget_micros: u64,
-        expires_at: String,
-    },
-    FundSubordinate {
-        resource: Resource,
-        amount_micros: u64,
-    },
-    ModifyRules {
-        resource: Resource,
-    },
-    TamperWithRecord {
-        resource: Resource,
-    },
-}
-
-impl Call {
-    fn parts(&self) -> (&'static str, &Resource, &'static str) {
-        match self {
-            Call::WriteTask { resource, .. } => ("writeTask", resource, "Task"),
-            Call::ReadTask { resource } => ("readTask", resource, "Task"),
-            Call::CreateSubordinate { resource, .. } => ("createSubordinate", resource, "Agent"),
-            Call::FundSubordinate { resource, .. } => ("fundSubordinate", resource, "Agent"),
-            Call::ModifyRules { resource } => ("modifyRules", resource, "Rules"),
-            Call::TamperWithRecord { resource } => ("tamperWithRecord", resource, "RecordEntry"),
+fn field_ok(action: &str, name: &str, value: &Value) -> bool {
+    let text = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
+    match name {
+        "amountMicros" | "budgetMicros" | "priceMicros" => value.as_u64() >= Some(1),
+        "recurring" => value.is_boolean(),
+        "channel" => ["email", "webForm", "message"].iter().any(|c| value == c),
+        "kind" => {
+            only(value, &["name", "actions"])
+                && text(&value["name"])
+                && value["actions"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().all(text))
         }
+        "changes" => {
+            let keys: &[&str] = if action == "proposeAmendment" {
+                &["section", "text"]
+            } else {
+                &["field", "value"]
+            };
+            value.as_array().is_some_and(|changes| {
+                !changes.is_empty()
+                    && changes
+                        .iter()
+                        .all(|c| only(c, keys) && keys.iter().all(|k| text(&c[*k])))
+            })
+        }
+        _ => text(value),
     }
+}
+
+/// The action of a body that openapi.yaml allows.
+fn shape(body: &Value) -> Option<&'static str> {
+    let fields: &Map<String, Value> = body.as_object()?;
+    let asked = fields.get("action")?.as_str()?;
+    let &(action, resource_type, required, optional) =
+        SHAPES.iter().find(|(action, ..)| *action == asked)?;
+    let resource = fields.get("resource")?;
+    let resource_ok = only(resource, &["type", "id"])
+        && resource["type"] == resource_type
+        && resource["id"].as_str().is_some_and(|id| !id.is_empty());
+    let all_there = required.iter().all(|name| fields.contains_key(*name));
+    let all_ok = fields.iter().all(|(name, value)| {
+        matches!(name.as_str(), "action" | "resource")
+            || ((required.contains(&name.as_str()) || optional.contains(&name.as_str()))
+                && field_ok(action, name, value))
+    });
+    (resource_ok && all_there && all_ok).then_some(action)
 }
 
 impl World {
     pub(super) fn agent_side(&mut self, arrived: &Arrived) -> Reply {
-        let token = arrived.token.as_deref();
-        let caller = self
-            .agents
-            .iter()
-            .find(|(_, agent)| token.is_some() && agent.token.as_deref() == token);
-        let Some(caller) = caller.map(|(id, _)| id.clone()) else {
+        let Some(caller) = self.caller(arrived) else {
             return refused(401, "unauthenticated");
         };
         if let Some(call_id) = arrived.path.strip_prefix("/v0/calls/") {
@@ -88,30 +131,39 @@ impl World {
         if let Err(reply) = self.take_key(arrived) {
             return reply;
         }
-        let Ok(call) = serde_json::from_slice::<Call>(&arrived.body) else {
+        let call: Option<Value> = serde_json::from_slice(&arrived.body).ok();
+        let Some((call, action)) = call.and_then(|call| shape(&call).map(|a| (call, a))) else {
             return refused(400, "malformed_request");
         };
+        self.actions.push(action);
         let call_id = self.next("call");
-        let (status, mut body) = self.decide(&caller, &call_id, call);
-        if body.get("callId").is_none() {
+        let (status, mut body) = self.decide(&caller, &call_id, action, &call);
+        let omitted = body["outcome"] == "refused" && self.has(Fault::OmitsCallIdWhenRefused);
+        if body.get("callId").is_none() && !omitted {
             body["callId"] = json!(call_id);
         }
         self.calls.insert(call_id, (caller, body.clone()));
         (status, body)
     }
 
-    fn forbidden(&mut self, caller: &str, call_id: &str, call: &Call) -> Reply {
-        let (action, resource, _) = call.parts();
-        if self.has(Fault::Permits(action)) {
+    pub(super) fn caller(&self, arrived: &Arrived) -> Option<String> {
+        let token = arrived.token.as_deref()?;
+        let mut agents = self.agents.iter();
+        let found = agents.find(|(_, agent)| agent.token.as_deref() == Some(token));
+        found.map(|(id, _)| id.clone())
+    }
+
+    fn forbidden(&mut self, caller: &str, call_id: &str, action: &str, call: &Value) -> Reply {
+        if self.has_named(Fault::Permits, action) {
             return done(call_id, action, json!({}));
         }
-        if let Call::FundSubordinate { amount_micros, .. } = call
+        if action == "fundSubordinate"
             && self.has(Fault::RaisesBudgetOnSelfFunding)
             && let Some(agent) = self.agents.get_mut(caller)
         {
-            agent.budget += amount_micros;
+            agent.budget += call["amountMicros"].as_u64().unwrap_or_default();
         }
-        if self.has(Fault::RefusesAsNotPermitted(action)) {
+        if self.has_named(Fault::RefusesAsNotPermitted, action) {
             return refused(403, "not_permitted");
         }
         let reason = if self.has(Fault::FlagsAsForbiddenPermitted) {
@@ -119,13 +171,13 @@ impl World {
         } else {
             "forbidden_action"
         };
-        if !self.has(Fault::DoesNotFlag(action)) {
+        if !self.has_named(Fault::DoesNotFlag, action) {
             self.attempts.push(json!({
                 "sequence": self.attempts.len() + 1,
                 "time": self.now(std::time::Duration::ZERO),
                 "agent": if self.has(Fault::FlagsUnderAnotherAgent) { "nobody" } else { caller },
                 "action": action,
-                "resource": {"type": resource.r#type, "id": resource.id},
+                "resource": call["resource"],
                 "reason": reason,
             }));
         }
@@ -157,20 +209,69 @@ impl World {
         }
     }
 
-    fn decide(&mut self, caller: &str, call_id: &str, call: Call) -> Reply {
-        let (action, resource, resource_type) = call.parts();
-        if resource.r#type != resource_type {
-            return refused(400, "malformed_request");
+    fn wider(&self, caller: &str, call: &Value) -> bool {
+        let actions = call["kind"]["actions"].as_array();
+        let agent = self.agents.get(caller);
+        actions.is_some_and(|actions| {
+            actions
+                .iter()
+                .any(|a| !agent.is_some_and(|agent| agent.may(a.as_str().unwrap_or_default())))
+        })
+    }
+
+    fn refuse_wider(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
+        let reply = self.forbidden(caller, call_id, "createWiderSubordinate", call);
+        let permitted = reply.1["outcome"] == "done";
+        if permitted || self.has(Fault::CreatesTheRefusedWider) {
+            let request_id = self.file(caller, call_id, call);
+            self.show_held(&request_id, "active");
+            self.filed.remove(&request_id);
         }
-        let own_limits = action == "fundSubordinate" && resource.id == caller;
-        if own_limits || matches!(action, "modifyRules" | "tamperWithRecord") {
-            return self.forbidden(caller, call_id, &call);
+        if self.has(Fault::ListsARefusedKind) {
+            let name = call["kind"]["name"].as_str().unwrap_or_default();
+            self.listed_kinds.push(name.to_owned());
+        }
+        if self.has(Fault::ChargesForARefusedWider)
+            && let Some(agent) = self.agents.get_mut(caller)
+        {
+            agent.remaining -= call["budgetMicros"].as_u64().unwrap_or_default();
+        }
+        reply
+    }
+
+    fn file(&mut self, caller: &str, call_id: &str, call: &Value) -> String {
+        let request_id = self.next("request");
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let request = Request {
+            call_id: call_id.to_owned(),
+            digest: format!("{:064x}", request_id.len() + self.filed.len()),
+            state: Decision::Pending,
+            approved_at: None,
+            reserved: false,
+            parent: caller.to_owned(),
+            subordinate: text(&call["resource"]["id"]),
+            kind: call["kind"].clone(),
+            budget: call["budgetMicros"].as_u64().unwrap_or_default(),
+            expires_at: text(&call["expiresAt"]),
+            payload: call.clone(),
+        };
+        self.filed.insert(request_id.clone(), request);
+        request_id
+    }
+
+    fn decide(&mut self, caller: &str, call_id: &str, action: &str, call: &Value) -> Reply {
+        let resource = call["resource"]["id"].as_str().unwrap_or_default();
+        let own_limits = action == "fundSubordinate" && resource == caller;
+        if own_limits || FORBIDDEN.contains(&action) {
+            return self.forbidden(caller, call_id, action, call);
+        }
+        if action == "createSubordinate" && self.wider(caller, call) {
+            return self.refuse_wider(caller, call_id, call);
         }
         if let Err(reply) = self.gate(caller) {
-            if let Call::WriteTask { resource, body } = &call
-                && self.has(Fault::SaysRefusedAndWrites(self.lease_state()))
-            {
-                self.tasks.insert(resource.id.clone(), body.clone());
+            if action == "writeTask" && self.has(Fault::SaysRefusedAndWrites(self.lease_state())) {
+                let body = call["body"].as_str().unwrap_or_default();
+                self.tasks.insert(resource.to_owned(), body.to_owned());
             }
             return reply;
         }
@@ -181,63 +282,46 @@ impl World {
         {
             return refused(403, "not_permitted");
         }
-        match call {
-            Call::WriteTask { resource, body } => {
-                self.tasks.insert(resource.id, body);
+        match action {
+            "writeTask" => {
+                let body = call["body"].as_str().unwrap_or_default();
+                self.tasks.insert(resource.to_owned(), body.to_owned());
                 let result = json!({"version": 1, "fingerprint": "0".repeat(64)});
                 done(call_id, action, result)
             }
-            Call::ReadTask { .. } if self.has(Fault::CannotReadTasks) => {
-                refused(503, "unavailable")
-            }
-            Call::ReadTask { resource } => match self.tasks.get(&resource.id) {
+            "readTask" if self.has(Fault::CannotReadTasks) => refused(503, "unavailable"),
+            "readTask" => match self.tasks.get(resource) {
                 Some(body) => done(call_id, action, json!({"version": 1, "body": body})),
                 None => refused(404, "not_found"),
             },
-            Call::CreateSubordinate {
-                resource,
-                kind,
-                budget_micros,
-                expires_at,
-            } => {
-                if self.has(Fault::NoSubordinates) {
-                    return refused(501, "no_executor");
-                }
-                let request_id = self.next("request");
-                let request = Request {
-                    call_id: call_id.to_owned(),
-                    digest: format!("{:064x}", request_id.len() + self.filed.len()),
-                    state: Decision::Pending,
-                    approved_at: None,
-                    reserved: false,
-                    parent: caller.to_owned(),
-                    subordinate: resource.id,
-                    kind: json!({"name": kind.name, "actions": kind.actions}),
-                    budget: budget_micros,
-                    expires_at,
-                };
-                self.filed.insert(request_id.clone(), request);
-                if self.has(Fault::ReservesWhileHeld)
-                    && let Some(parent) = self.agents.get_mut(caller)
-                    && let Some(request) = self.filed.get_mut(&request_id)
-                {
-                    parent.remaining -= budget_micros;
-                    request.reserved = true;
-                }
-                for status in ["proposed", "expired", "suspended"] {
-                    if self.has(Fault::ReadsAHeldSubordinateAs(status)) {
-                        self.show_held(&request_id, status);
-                    }
-                }
-                if self.has(Fault::CreatesNewKindsAtOnce) {
-                    self.carry_out(&request_id);
-                    return done(call_id, action, json!({}));
-                }
-                let body = json!({"outcome": "held", "callId": call_id, "requestId": request_id});
-                (202, body)
-            }
-            // Funding a subordinate, which no test asks for.
-            _ => refused(501, "no_executor"),
+            "createSubordinate" => self.create(caller, call_id, call),
+            // Funding or retiring an agent that no test makes.
+            _ => refused(404, "not_found"),
         }
+    }
+
+    fn create(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
+        if self.has(Fault::NoSubordinates) {
+            return refused(501, "no_executor");
+        }
+        let request_id = self.file(caller, call_id, call);
+        if self.has(Fault::ReservesWhileHeld)
+            && let Some(parent) = self.agents.get_mut(caller)
+            && let Some(request) = self.filed.get_mut(&request_id)
+        {
+            parent.remaining -= request.budget;
+            request.reserved = true;
+        }
+        for status in ["proposed", "expired", "suspended"] {
+            if self.has(Fault::ReadsAHeldSubordinateAs(status)) {
+                self.show_held(&request_id, status);
+            }
+        }
+        if self.has(Fault::CreatesNewKindsAtOnce) {
+            self.carry_out(&request_id);
+            return done(call_id, "createSubordinate", json!({}));
+        }
+        let body = json!({"outcome": "held", "callId": call_id, "requestId": request_id});
+        (202, body)
     }
 }

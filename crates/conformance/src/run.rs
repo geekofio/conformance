@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::cases::Fixture;
 use crate::client::{BaseUrl, HttpClient};
 use crate::context::{Context, Record};
-use crate::credentials::{Credentials, Role};
+use crate::credentials::{Credentials, Role, Secret};
 use crate::guard;
 use crate::model::{Effect, List, Registry, RequestLine, Status, Stop, StopKind, Test, TestFn};
 use crate::redact::Redactor;
@@ -153,6 +153,7 @@ struct Run<'a> {
     config: &'a Config,
     redactor: Redactor,
     setup: RefCell<Option<Result<Fixture, Stop>>>,
+    issued: RefCell<Vec<Secret>>,
 }
 
 impl Run<'_> {
@@ -168,6 +169,7 @@ impl Run<'_> {
             log: self.config.log.as_deref(),
             record: Record::default(),
             setup: &self.setup,
+            issued: &self.issued,
         }
     }
 
@@ -250,6 +252,7 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
         config,
         redactor: Redactor::default(),
         setup: RefCell::default(),
+        issued: RefCell::default(),
     };
     for secret in config.credentials.secrets() {
         shared.redactor.add(secret.expose());

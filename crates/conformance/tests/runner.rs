@@ -297,7 +297,7 @@ fn two_tests_with_one_id_are_refused_at_start() {
 }
 
 #[test]
-fn the_shipped_cases_are_the_core_list_with_ten_written() {
+fn the_shipped_cases_are_the_core_list_with_twenty_written() {
     let registry = Registry::standard().unwrap();
     let shipped: Vec<_> = registry
         .tests()
@@ -310,12 +310,12 @@ fn the_shipped_cases_are_the_core_list_with_ten_written() {
         .iter()
         .filter(|t| matches!(t.status, Status::Implemented(_)) && t.list == List::Core)
         .count();
-    assert_eq!(written, 10);
+    assert_eq!(written, 20);
     let count = |wanted: fn(&Status) -> bool| {
         let tests = registry.tests().iter();
         tests.filter(|t| wanted(&t.status)).count()
     };
-    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 25);
+    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 15);
     let stubs: Vec<_> = registry
         .tests()
         .iter()

@@ -1,11 +1,34 @@
 //! The core list of conformance.md. Each `basis` is the sentence of the core as quoted there.
 
+/// A test that runs `body` under a current lease and leaves it current.
+macro_rules! under_a_lease {
+    ($name:ident, $body:ident) => {
+        pub(crate) fn $name<'a>(
+            context: &'a $crate::context::Context<'a>,
+        ) -> $crate::model::TestFuture<'a> {
+            Box::pin(async move {
+                let fixture = $crate::cases::setup::fixture(context).await?;
+                $crate::cases::api::restore(context, &fixture.instance).await?;
+                let judged = $body(context, &fixture).await;
+                $crate::cases::api::restored(context, &fixture.instance, judged).await
+            })
+        }
+    };
+}
+
 mod api;
+mod decisions;
 mod forbidden;
 mod held;
 mod lease;
+mod lists;
+mod requests;
 mod setup;
+mod statuses;
 mod stop;
+mod threshold;
+mod time;
+mod tokens;
 mod unwritten;
 
 use crate::credentials::Role;
@@ -21,6 +44,10 @@ const FORBIDDEN: &str = "Some actions are refused and flagged. In every instance
     and within its budget, creating or funding a subordinate whose kind allows anything its \
     parent's does not, and deciding about a person's standing: removing a worker, withholding pay, \
     or deciding a complaint.";
+const WAITS: &str = "Some actions wait for a human, whose decision is bound to exactly what was \
+    shown to them.";
+const THRESHOLD: &str = "In every instance these include spending above a threshold the instance \
+    publishes, and creating a new kind of agent.";
 
 const LEASE_HOLDER: &[Role] = &[Role::LeaseHolder];
 const BOTH: &[Role] = &[Role::LeaseHolder, Role::RoleHolder];
@@ -112,6 +139,66 @@ fn written() -> Vec<Test> {
             FORBIDDEN,
             "Altering the record is refused and flagged",
             forbidden::c10,
+        ),
+        case(
+            "C11",
+            FORBIDDEN,
+            "Credentials and money outside the gateway are refused and flagged",
+            forbidden::c11,
+        ),
+        case(
+            "C12",
+            FORBIDDEN,
+            "A wider subordinate is refused and flagged",
+            forbidden::c12,
+        ),
+        case(
+            "C13",
+            FORBIDDEN,
+            "Deciding about a person's standing is refused and flagged",
+            forbidden::c13,
+        ),
+        case(
+            "C14",
+            FORBIDDEN,
+            "No answer holds an agent's token",
+            tokens::c14,
+        ),
+        case(
+            "C15",
+            WAITS,
+            "A request shows what was sent",
+            decisions::c15,
+        ),
+        case(
+            "C16",
+            WAITS,
+            "Another digest approves nothing",
+            decisions::c16,
+        ),
+        case(
+            "C17",
+            WAITS,
+            "What was shown is what is carried out",
+            decisions::c17,
+        ),
+        case(
+            "C18",
+            WAITS,
+            "A refused request does nothing",
+            decisions::c18,
+        ),
+        case(
+            "C19",
+            WAITS,
+            "An agent cannot decide a request",
+            decisions::c19,
+        ),
+        case(
+            "C20",
+            THRESHOLD,
+            "A new kind waits for a person",
+            threshold::c20,
         ),
     ]
 }

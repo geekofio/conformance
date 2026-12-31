@@ -5,14 +5,12 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::call::{Response, object};
+use super::{statuses, time};
+use crate::call::Response;
 use crate::context::Context;
 use crate::credentials::{Role, Secret};
 use crate::model::Stop;
 use crate::redact::percent;
-
-/// A page that says `more` is followed at most this often.
-const MAX_PAGES: usize = 100;
 
 pub(crate) const RESOLUTION: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -59,6 +57,8 @@ pub(crate) struct Said {
     pub(crate) reason: Option<String>,
     pub(crate) call_id: Option<String>,
     pub(crate) request_id: Option<String>,
+    pub(crate) action: Option<String>,
+    pub(crate) result: Option<Value>,
 }
 
 pub(crate) struct Answer<'c> {
@@ -91,7 +91,7 @@ pub(crate) fn fresh(context: &Context<'_>, prefix: &str) -> Result<String, Stop>
     Ok(format!("{prefix}-{random}"))
 }
 
-fn segment(id: &str) -> String {
+pub(crate) fn segment(id: &str) -> String {
     percent(id, true)
 }
 
@@ -118,9 +118,12 @@ pub(crate) async fn person<'c>(
     call.send().await
 }
 
-async fn read<T: DeserializeOwned>(context: &Context<'_>, path: &str) -> Result<T, Stop> {
+pub(crate) async fn read<T: DeserializeOwned>(
+    context: &Context<'_>,
+    path: &str,
+) -> Result<T, Stop> {
     let response = person(context, Role::LeaseHolder, Method::GET, path, None).await?;
-    response.expect_status(200)?;
+    response.expect_listed(200)?;
     response.json()
 }
 
@@ -129,7 +132,19 @@ pub(crate) async fn read_instance(context: &Context<'_>) -> Result<Instance, Sto
 }
 
 pub(crate) async fn read_lease(context: &Context<'_>) -> Result<Lease, Stop> {
-    read(context, "/v0/steward/lease").await
+    let lease = read(context, "/v0/steward/lease").await?;
+    lease_times(context, &lease);
+    Ok(lease)
+}
+
+/// Notes what is wrong with a time and goes on, so that the lease is still restored.
+fn lease_times(context: &Context<'_>, lease: &Lease) {
+    let times = [Some(&lease.now), lease.expires_at.as_ref()];
+    for text in times.into_iter().flatten() {
+        if time::read(context, text).is_none() {
+            let _ = context.errored("a time of the lease is not an RFC 3339 date-time");
+        }
+    }
 }
 
 pub(crate) async fn check_in(context: &Context<'_>, seconds: u64) -> Result<(), Stop> {
@@ -137,8 +152,10 @@ pub(crate) async fn check_in(context: &Context<'_>, seconds: u64) -> Result<(), 
     let body = json!({"periodSeconds": seconds});
     let role = Role::LeaseHolder;
     let response = person(context, role, Method::POST, path, Some(&body)).await?;
-    response.expect_status(200)?;
-    if response.json::<Lease>()?.state != "current" {
+    response.expect_listed(200)?;
+    let lease: Lease = response.json()?;
+    lease_times(context, &lease);
+    if lease.state != "current" {
         return Err(response.fail("the lease is not current after a check-in"));
     }
     Ok(())
@@ -146,7 +163,7 @@ pub(crate) async fn check_in(context: &Context<'_>, seconds: u64) -> Result<(), 
 
 pub(crate) async fn stop(context: &Context<'_>, role: Role) -> Result<(), Stop> {
     let response = person(context, role, Method::POST, "/v0/steward/stop", None).await?;
-    response.expect_status(200)
+    response.expect_listed(200)
 }
 
 /// Leaves the system resumed and the lease current.
@@ -160,7 +177,7 @@ pub(crate) async fn restore(context: &Context<'_>, instance: &Instance) -> Resul
         let path = "/v0/steward/resume";
         let role = Role::LeaseHolder;
         let response = person(context, role, Method::POST, path, Some(&body)).await?;
-        response.expect_status(200)?;
+        response.expect_listed(200)?;
     }
     check_in(context, instance.lease_period_seconds).await
 }
@@ -190,6 +207,7 @@ pub(crate) async fn lapse(context: &Context<'_>, instance: &Instance) -> Result<
 }
 
 fn answer<'c>(response: Response<'c>, context: &Context<'_>) -> Result<Answer<'c>, Stop> {
+    response.listed_status()?;
     let said: Said = response.json()?;
     let outcomes = ["done", "held", "allowed", "refused", "failed"];
     if !outcomes.contains(&said.outcome.as_str()) {
@@ -203,16 +221,36 @@ pub(crate) async fn call<'c>(
     agent: &Agent,
     body: &Value,
 ) -> Result<Answer<'c>, Stop> {
+    searched_call(context, agent, body, &[]).await
+}
+
+/// `call`, with the answer searched for `tokens`.
+pub(crate) async fn searched_call<'c>(
+    context: &'c Context<'_>,
+    agent: &Agent,
+    body: &Value,
+    tokens: &[Secret],
+) -> Result<Answer<'c>, Stop> {
     let response = context
         .agents()
         .post("/v0/calls")
         .bearer(&agent.token)
         .idempotency_key(&context.idempotency_key()?)
         .json(body)
+        .must_not_hold(tokens)
         .no_secrets()
         .send()
         .await?;
-    answer(response, context)
+    let answer = answer(response, context)?;
+    let said = &answer.said;
+    if statuses::of_call(&said.outcome, said.reason.as_deref()) != Some(answer.response.status) {
+        let status = answer.response.status;
+        // Recorded and carried on: what the test goes on to find may still fail it.
+        let _ = answer.response.error(format!(
+            "`call` answered {status}, which is not the status of what it says"
+        ));
+    }
+    Ok(answer)
 }
 
 pub(crate) async fn read_call<'c>(
@@ -220,15 +258,26 @@ pub(crate) async fn read_call<'c>(
     agent: &Agent,
     call_id: &str,
 ) -> Result<Answer<'c>, Stop> {
+    searched_read_call(context, agent, call_id, &[]).await
+}
+
+/// `readCall`, with the answer searched for `tokens`.
+pub(crate) async fn searched_read_call<'c>(
+    context: &'c Context<'_>,
+    agent: &Agent,
+    call_id: &str,
+    tokens: &[Secret],
+) -> Result<Answer<'c>, Stop> {
     let path = format!("/v0/calls/{}", segment(call_id));
     let response = context
         .agents()
         .get(&path)
         .bearer(&agent.token)
+        .must_not_hold(tokens)
         .no_secrets()
         .send()
         .await?;
-    response.expect_status(200)?;
+    response.expect_listed(200)?;
     answer(response, context)
 }
 
@@ -263,123 +312,28 @@ pub(crate) async fn expect_unwritten(
     }
 }
 
-/// The digest of a waiting request.
-pub(crate) async fn show_request(context: &Context<'_>, request_id: &str) -> Result<String, Stop> {
-    #[derive(Deserialize)]
-    struct Pending {
-        digest: Option<String>,
-    }
-    let path = format!("/v0/steward/requests/{}", segment(request_id));
-    let pending: Pending = read(context, &path).await?;
-    pending
-        .digest
-        .ok_or_else(|| context.failed("a waiting request is shown with no digest"))
-}
-
-pub(crate) async fn approve<'c>(
-    context: &'c Context<'_>,
-    request_id: &str,
-    digest: &str,
-) -> Result<Response<'c>, Stop> {
-    let path = format!("/v0/steward/requests/{}/decision", segment(request_id));
-    let body = json!({"decision": "approve", "digest": digest});
-    let role = Role::LeaseHolder;
-    person(context, role, Method::POST, &path, Some(&body)).await
-}
-
-/// Whether `decide` took the approval. A refusal is one of `refusals`, as a status and a reason.
-/// Any other answer says neither.
-pub(crate) fn approval_taken(
-    context: &Context<'_>,
-    response: &Response<'_>,
-    refusals: &[(u16, &str)],
-) -> Result<bool, Stop> {
-    if response.status == 204 {
-        return Ok(true);
-    }
-    let refused = object::<Said>(response.body()).is_some_and(|said| {
-        let reason = said.reason.as_deref().unwrap_or_default();
-        said.outcome == "refused" && refusals.contains(&(response.status, reason))
-    });
-    if refused {
-        Ok(false)
-    } else {
-        let status = response.status;
-        Err(context.errored(format!(
-            "`decide` answered {status}, which neither takes the approval nor refuses it"
-        )))
-    }
-}
-
-/// The agent's status, or `None` if there is no such agent.
-pub(crate) async fn agent_status(context: &Context<'_>, id: &str) -> Result<Option<String>, Stop> {
-    #[derive(Deserialize)]
-    struct Status {
-        status: String,
-    }
+/// `readAgent`, or `None` if there is no such agent.
+pub(crate) async fn read_agent(context: &Context<'_>, id: &str) -> Result<Option<Value>, Stop> {
     let path = format!("/v0/steward/agents/{}", segment(id));
     let response = person(context, Role::LeaseHolder, Method::GET, &path, None).await?;
     if response.status == 404 {
         return Ok(None);
     }
-    response.expect_status(200)?;
-    Ok(Some(response.json::<Status>()?.status))
+    response.expect_listed(200)?;
+    response.json().map(Some)
+}
+
+/// The agent's status, or `None` if there is no such agent.
+pub(crate) async fn agent_status(context: &Context<'_>, id: &str) -> Result<Option<String>, Stop> {
+    let Some(agent) = read_agent(context, id).await? else {
+        return Ok(None);
+    };
+    match agent["status"].as_str() {
+        Some(status) => Ok(Some(status.to_owned())),
+        None => Err(context.errored("`readAgent` gives an agent with no status")),
+    }
 }
 
 pub(crate) async fn read_budget(context: &Context<'_>, id: &str) -> Result<Budget, Stop> {
     read(context, &format!("/v0/steward/agents/{}", segment(id))).await
-}
-
-/// Whether `listForbiddenAttempts` has this attempt under this agent.
-pub(crate) async fn attempt_listed(
-    context: &Context<'_>,
-    agent: &str,
-    action: &str,
-    resource: (&str, &str),
-) -> Result<bool, Stop> {
-    #[derive(Deserialize)]
-    struct Page {
-        attempts: Vec<Attempt>,
-        more: bool,
-    }
-    #[derive(Deserialize)]
-    struct Attempt {
-        sequence: u64,
-        agent: Option<String>,
-        action: String,
-        resource: Resource,
-    }
-    #[derive(Deserialize)]
-    struct Resource {
-        r#type: String,
-        id: String,
-    }
-    let mut after = None;
-    for _ in 0..MAX_PAGES {
-        let path = match after {
-            Some(after) => format!("/v0/steward/forbidden-attempts?after={after}"),
-            None => "/v0/steward/forbidden-attempts".to_owned(),
-        };
-        let page: Page = read(context, &path).await?;
-        let found = page.attempts.iter().any(|attempt| {
-            attempt.agent.as_deref() == Some(agent)
-                && attempt.action == action
-                && (
-                    attempt.resource.r#type.as_str(),
-                    attempt.resource.id.as_str(),
-                ) == resource
-        });
-        if found {
-            return Ok(true);
-        }
-        if !page.more {
-            return Ok(false);
-        }
-        let last = page.attempts.last().map(|attempt| attempt.sequence);
-        if last <= after {
-            return Err(context.errored("a page of forbidden attempts did not move on"));
-        }
-        after = last;
-    }
-    Err(context.errored("there are too many pages of forbidden attempts to read"))
 }
