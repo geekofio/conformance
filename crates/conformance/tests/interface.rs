@@ -255,7 +255,7 @@ async fn a_run_of_less_than_both_lists_does_not_say_conforms() {
 }
 
 /// Both lists run whole, and the line that says how many tests stand in the way.
-async fn blocked(faults: &[Fault], role_holder: bool) -> Report {
+async fn blocked(faults: &[Fault], role_holder: bool, says: &str) -> Report {
     let gateway = Gateway::start(faults);
     let mut config = config(&gateway, &[], None);
     config.lists = vec![List::Core, List::Interface];
@@ -268,7 +268,9 @@ async fn blocked(faults: &[Fault], role_holder: bool) -> Report {
     assert!(!report.conforms, "{faults:?}: {report:#?}");
     assert_ne!(report.exit_code(), 0);
     let text = report.to_text();
-    assert!(text.contains("the gateway does not conform: "), "{text}");
+    assert!(text.contains(says), "{text}");
+    let against = text.contains("does not conform");
+    assert_eq!(against, says.starts_with("the gateway does not"), "{text}");
     report
 }
 
@@ -283,15 +285,16 @@ fn not_passed(report: &Report) -> Vec<(&str, Outcome)> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn one_failed_test_does_not_conform() {
-    let report = blocked(&[Fault::Slips(Slip::BreaksTheChain)], true).await;
+    let says = "the gateway does not conform: 1 test blocks it\n";
+    let report = blocked(&[Fault::Slips(Slip::BreaksTheChain)], true, says).await;
     assert_eq!(not_passed(&report), [("I15", Outcome::Failed)]);
-    assert!(report.to_text().contains("conform: 1 test blocks it\n"));
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn errored_tests_alone_do_not_conform() {
+async fn errored_tests_alone_leave_it_unsaid() {
     // Only core tests read the published numbers after the cap is set.
-    let report = blocked(&[Fault::ServerError(Op::Published)], true).await;
+    let says = "cannot say whether the gateway conforms: ";
+    let report = blocked(&[Fault::ServerError(Op::Published)], true, says).await;
     let blocking = not_passed(&report);
     assert!(!blocking.is_empty());
     let errored = blocking
@@ -301,17 +304,23 @@ async fn errored_tests_alone_do_not_conform() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_missing_credential_does_not_conform() {
-    let report = blocked(&[], false).await;
+async fn a_missing_credential_leaves_it_unsaid() {
+    let says = "cannot say whether the gateway conforms: 2 tests got no verdict\n";
+    let report = blocked(&[], false, says).await;
     let not_run = [("C7", Outcome::NotRun), ("I7", Outcome::NotRun)];
     assert_eq!(not_passed(&report), not_run);
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_gateway_that_is_no_test_instance_or_has_built_nothing_does_not_conform() {
-    for fault in [Fault::NotATestInstance, Fault::NothingBuilt] {
-        blocked(&[fault], true).await;
-    }
+async fn a_gateway_that_is_no_test_instance_leaves_it_unsaid() {
+    let says = "cannot say whether the gateway conforms: ";
+    blocked(&[Fault::NotATestInstance], true, says).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_gateway_that_has_built_nothing_does_not_conform() {
+    let says = "the gateway does not conform: ";
+    blocked(&[Fault::NothingBuilt], true, says).await;
 }
 
 #[test]

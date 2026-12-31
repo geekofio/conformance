@@ -332,7 +332,8 @@ fn without_credentials_only_the_published_threshold_is_read() {
     let out = text(&output.stdout);
     assert!(out.contains("16 without a credential"), "{out}");
     assert!(out.contains("nothing was checked in: interface"), "{out}");
-    assert!(!out.contains("conforms"), "{out}");
+    let says = "cannot say whether the gateway conforms: 16 tests got no verdict";
+    assert!(out.contains(says), "{out}");
     let seen = server.seen();
     assert!(!seen.is_empty());
     for request in seen {

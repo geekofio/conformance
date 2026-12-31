@@ -266,12 +266,24 @@ impl Report {
         let blocks = |test: &&TestResult| {
             required(test) && !undriven(test) && test.outcome != Outcome::Passed
         };
-        match self.tests.iter().filter(blocks).count() {
-            0 => "this run cannot say whether the gateway conforms: it did not run the core and \
-                  interface lists whole\n"
-                .to_owned(),
-            1 => "the gateway does not conform: 1 test blocks it\n".to_owned(),
-            count => format!("the gateway does not conform: {count} tests block it\n"),
+        let blocking: Vec<&TestResult> = self.tests.iter().filter(blocks).collect();
+        let count = blocking.len();
+        let tests = if count == 1 { "test" } else { "tests" };
+        // conformance.md: a gateway that answers `no_executor` does not conform.
+        let judged_against =
+            |test: &&TestResult| matches!(test.outcome, Outcome::Failed | Outcome::NotBuilt);
+        if blocking.iter().any(judged_against) {
+            let blocks = if count == 1 { "blocks" } else { "block" };
+            format!("the gateway does not conform: {count} {tests} {blocks} it\n")
+        } else if count > 0 {
+            format!(
+                "this run cannot say whether the gateway conforms: {count} {tests} got no \
+                 verdict\n"
+            )
+        } else {
+            "this run cannot say whether the gateway conforms: it did not run the core and \
+             interface lists whole\n"
+                .to_owned()
         }
     }
 
