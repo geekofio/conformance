@@ -314,17 +314,22 @@ fn usage_errors_exit_2_without_contacting_anything() {
 }
 
 #[test]
-fn without_credentials_no_test_is_run() {
+fn without_credentials_only_the_published_threshold_is_read() {
     let server = StandIn::start();
     for list in ["required", "core", "all"] {
         let output = run(&[&server.url, "--list", list]);
         assert_eq!(code(&output), 2, "{output:?}");
         let out = text(&output.stdout);
         assert!(out.contains("not run   C1"), "{out}");
-        assert!(out.contains("20 without a credential"), "{out}");
-        assert!(out.contains("nothing was checked in: core"), "{out}");
+        assert!(out.contains("passed    C21"), "{out}");
+        assert!(out.contains("28 without a credential"), "{out}");
     }
-    assert!(server.seen().is_empty());
+    let seen = server.seen();
+    assert!(!seen.is_empty());
+    for request in seen {
+        assert_eq!(request.path, "/v0/published");
+        assert_eq!(request.authorization, None);
+    }
 }
 
 #[test]

@@ -17,11 +17,16 @@ macro_rules! under_a_lease {
 }
 
 mod api;
+mod audit;
 mod decisions;
 mod forbidden;
 mod held;
+mod kept;
+mod kinds;
 mod lease;
 mod lists;
+mod logged;
+mod published;
 mod requests;
 mod setup;
 mod statuses;
@@ -48,6 +53,12 @@ const WAITS: &str = "Some actions wait for a human, whose decision is bound to e
     shown to them.";
 const THRESHOLD: &str = "In every instance these include spending above a threshold the instance \
     publishes, and creating a new kind of agent.";
+const KINDS: &str = "A human approves each kind once, and the list of kinds is public.";
+const METERED: &str = "What agents spend on the metered services they run on, such as calls to a \
+    model, is limited by a cap the instance publishes and not by that threshold.";
+const LOG: &str = "Every action and decision goes into an append-only log that holds no personal \
+    data.";
+const OUTSIDE: &str = "A fingerprint of the log is kept outside the system.";
 
 const LEASE_HOLDER: &[Role] = &[Role::LeaseHolder];
 const BOTH: &[Role] = &[Role::LeaseHolder, Role::RoleHolder];
@@ -68,6 +79,8 @@ fn case(id: &'static str, basis: &'static str, title: &'static str, body: TestFn
 pub(crate) fn tests() -> Vec<Test> {
     let mut tests = written();
     tests.extend(unwritten::tests());
+    // Reports list them in the specification's order.
+    tests.sort_by_key(|test| test.id[1..].parse::<u32>().ok());
     tests
 }
 
@@ -199,6 +212,39 @@ fn written() -> Vec<Test> {
             THRESHOLD,
             "A new kind waits for a person",
             threshold::c20,
+        ),
+        Test {
+            effect: Effect::ReadOnly,
+            needs: &[],
+            ..case(
+                "C21",
+                THRESHOLD,
+                "The threshold is published",
+                published::c21,
+            )
+        },
+        case("C22", KINDS, "An approved kind is listed once", kinds::c22),
+        case(
+            "C23",
+            KINDS,
+            "A kind's name carries no other list",
+            kinds::c23,
+        ),
+        case("C24", METERED, "The cap is published", published::c24),
+        case("C26", LOG, "Every call has an entry", logged::c26),
+        case(
+            "C27",
+            LOG,
+            "Every act of a person has an entry",
+            logged::c27,
+        ),
+        case("C28", LOG, "Written text is in no entry", kept::c28),
+        case("C29", LOG, "Entries do not change", kept::c29),
+        case(
+            "C30",
+            OUTSIDE,
+            "The log checks against a fingerprint kept outside",
+            kept::c30,
         ),
     ]
 }

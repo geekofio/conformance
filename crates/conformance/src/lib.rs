@@ -1,4 +1,4 @@
-//! Runner for the conformance suite of gateways under the geekofio charter, with the first twenty
+//! Runner for the conformance suite of gateways under the geekofio charter, with 29 of the 40
 //! core tests.
 
 #![forbid(unsafe_code)]

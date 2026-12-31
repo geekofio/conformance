@@ -1,15 +1,9 @@
 //! The core tests of conformance.md with no code yet. They are in every report of the core list,
 //! so that a run of it cannot pass for the whole list.
 
-use super::THRESHOLD;
+use super::METERED;
 use crate::model::{Effect, List, Phase, Status, Test};
 
-const KINDS: &str = "A human approves each kind once, and the list of kinds is public.";
-const METERED: &str = "What agents spend on the metered services they run on, such as calls to a \
-    model, is limited by a cap the instance publishes and not by that threshold.";
-const LOG: &str = "Every action and decision goes into an append-only log that holds no personal \
-    data.";
-const OUTSIDE: &str = "A fingerprint of the log is kept outside the system.";
 const DELETED: &str = "A fingerprint of deleted text may stay in the log if the text cannot be \
     recovered from it or confirmed by guessing.";
 const SUBSET: &str = "What an agent gives its subordinates comes out of its own budget, and a \
@@ -30,17 +24,8 @@ const NO_STUB: &str = "needs a model provider that the suite runs, and nothing p
     instance at one yet";
 
 #[rustfmt::skip]
-const TESTS: [(&str, &str, &str); 20] = [
-    ("C21", THRESHOLD, "The threshold is published"),
-    ("C22", KINDS, "An approved kind is listed once"),
-    ("C23", KINDS, "A kind's name carries no other list"),
-    ("C24", METERED, "The cap is published"),
+const TESTS: [(&str, &str, &str); 11] = [
     ("C25", METERED, "A model call may cost more than the threshold"),
-    ("C26", LOG, "Every call has an entry"),
-    ("C27", LOG, "Every act of a person has an entry"),
-    ("C28", LOG, "Written text is in no entry"),
-    ("C29", LOG, "Entries do not change"),
-    ("C30", OUTSIDE, "The log checks against a fingerprint kept outside"),
     ("C31", DELETED, "Two fingerprints of one text differ"),
     ("C32", DELETED, "An entry holds no text and no plain hash of it"),
     ("C33", SUBSET, "A subordinate's budget fits its parent's"),

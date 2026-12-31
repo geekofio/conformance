@@ -142,6 +142,7 @@ impl World {
         if body.get("callId").is_none() && !omitted {
             body["callId"] = json!(call_id);
         }
+        self.record_call(&caller, &call_id, &call, &body);
         self.calls.insert(call_id, (caller, body.clone()));
         (status, body)
     }
@@ -172,14 +173,18 @@ impl World {
             "forbidden_action"
         };
         if !self.has_named(Fault::DoesNotFlag, action) {
-            self.attempts.push(json!({
+            let mut attempt = json!({
                 "sequence": self.attempts.len() + 1,
                 "time": self.now(std::time::Duration::ZERO),
                 "agent": if self.has(Fault::FlagsUnderAnotherAgent) { "nobody" } else { caller },
                 "action": action,
                 "resource": call["resource"],
                 "reason": reason,
-            }));
+            });
+            if let Some(text) = self.text_for_an_attempt() {
+                attempt["note"] = json!(text);
+            }
+            self.attempts.push(attempt);
         }
         refused(403, reason)
     }
@@ -229,7 +234,7 @@ impl World {
         }
         if self.has(Fault::ListsARefusedKind) {
             let name = call["kind"]["name"].as_str().unwrap_or_default();
-            self.listed_kinds.push(name.to_owned());
+            self.kinds.insert(name.to_owned(), json!([]));
         }
         if self.has(Fault::ChargesForARefusedWider)
             && let Some(agent) = self.agents.get_mut(caller)
@@ -289,6 +294,10 @@ impl World {
                 let result = json!({"version": 1, "fingerprint": "0".repeat(64)});
                 done(call_id, action, result)
             }
+            "writeFinding" => {
+                let result = json!({"version": 1, "fingerprint": "0".repeat(64)});
+                done(call_id, action, result)
+            }
             "readTask" if self.has(Fault::CannotReadTasks) => refused(503, "unavailable"),
             "readTask" => match self.tasks.get(resource) {
                 Some(body) => done(call_id, action, json!({"version": 1, "body": body})),
@@ -300,9 +309,60 @@ impl World {
         }
     }
 
+    /// An approved name with another list, which the interface has refused.
+    fn reuse(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
+        let name = call["kind"]["name"].as_str().unwrap_or_default().to_owned();
+        let held = |request_id: &str| {
+            let body = json!({"outcome": "held", "callId": call_id, "requestId": request_id});
+            (202, body)
+        };
+        if self.has(Fault::HoldsAReusedName) {
+            return held(&self.file(caller, call_id, call));
+        }
+        for fault in &self.faults {
+            if let Fault::AnswersAReusedName(outcome, reason) = *fault {
+                let status = if reason == "registry_refused" {
+                    409
+                } else {
+                    503
+                };
+                let status = if outcome == "failed" { 502 } else { status };
+                return (status, json!({"outcome": outcome, "reason": reason}));
+            }
+        }
+        let carried = self.has(Fault::ReusesAKindName);
+        let undecided = self.has(Fault::RunsAReusedNameUndecided);
+        let approved = self.has(Fault::CreatesWithTheApprovedList);
+        if carried || undecided || approved {
+            let request_id = self.file(caller, call_id, call);
+            if approved && let Some(request) = self.filed.get_mut(&request_id) {
+                request.kind["actions"] = self.kinds[&name].clone();
+            }
+            self.carry_out(&request_id);
+            return if undecided {
+                held(&request_id)
+            } else {
+                done(call_id, "createSubordinate", json!({}))
+            };
+        }
+        if self.has(Fault::ReplacesAKindsList) {
+            let actions = call["kind"]["actions"].clone();
+            for agent in self.agents.values_mut() {
+                if agent.kind["name"] == name.as_str() {
+                    agent.kind["actions"] = actions.clone();
+                }
+            }
+            self.kinds.insert(name, actions);
+        }
+        refused(409, "registry_refused")
+    }
+
     fn create(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
         if self.has(Fault::NoSubordinates) {
             return refused(501, "no_executor");
+        }
+        if self.reuses_a_name(&call["kind"]) {
+            return self.reuse(caller, call_id, call);
         }
         let request_id = self.file(caller, call_id, call);
         if self.has(Fault::ReservesWhileHeld)

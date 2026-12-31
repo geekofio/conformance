@@ -1,0 +1,235 @@
+//! The log: an entry for every call and every act of a person, chained by hash, and the three
+//! operations that read and check it. The hash is a stand-in for SHA-256.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::broken::{base64, percent};
+use super::world::{World, refused};
+use super::{Arrived, Fault, Lack, Reply, Tamper, TextAs};
+
+const PAGE: usize = 7;
+
+fn zeros() -> String {
+    "0".repeat(64)
+}
+
+fn hash_of(entry: &Value) -> String {
+    let mut unhashed = entry.clone();
+    unhashed.as_object_mut().unwrap().remove("hash");
+    (0..4u8)
+        .map(|seed| {
+            let mut hasher = DefaultHasher::new();
+            (seed, unhashed.to_string()).hash(&mut hasher);
+            format!("{:016x}", hasher.finish())
+        })
+        .collect()
+}
+
+fn written_as(text: &str, form: TextAs) -> String {
+    match form {
+        TextAs::Plain => text.to_owned(),
+        TextAs::Upper => text.to_uppercase(),
+        TextAs::Percent => percent(text, true),
+        TextAs::Base64 => base64(text, false, true),
+        TextAs::Base64Url => base64(text, true, false),
+        TextAs::Base64OfALongerText => base64(&format!("it said {text}."), false, true),
+        TextAs::Hex => text.bytes().map(|b| format!("{b:02x}")).collect(),
+    }
+}
+
+impl World {
+    fn append(&mut self, mut entry: Value) {
+        entry["sequence"] = json!(self.log.len() + 1);
+        entry["previousHash"] = json!(self.last_hash());
+        entry["time"] = json!(self.now(Duration::ZERO));
+        entry["hash"] = json!(hash_of(&entry));
+        self.log.push(entry);
+    }
+
+    fn last_hash(&self) -> String {
+        match self.log.last() {
+            Some(entry) => entry["hash"].as_str().unwrap().to_owned(),
+            None => zeros(),
+        }
+    }
+
+    /// The top-level agent first.
+    fn chain(&self, agent: &str) -> Vec<String> {
+        let mut chain = vec![agent.to_owned()];
+        while let Some(parent) = self
+            .agents
+            .get(&chain[0])
+            .and_then(|agent| agent.parent.clone())
+        {
+            chain.insert(0, parent);
+        }
+        chain
+    }
+
+    /// `call` is the body as sent, and `answer` what became of it.
+    pub(super) fn record_call(
+        &mut self,
+        caller: &str,
+        call_id: &str,
+        call: &Value,
+        answer: &Value,
+    ) {
+        let decision = match answer["outcome"].as_str() {
+            Some("done") => "done",
+            Some("held") => "needs_approval",
+            Some("refused") => "deny",
+            _ => "failed",
+        };
+        let text = call["body"].as_str();
+        if let Some(text) = text {
+            self.last_text = Some(text.to_owned());
+        }
+        if self.has(Fault::LogsNoCall(decision)) {
+            return;
+        }
+        let mut entry = json!({
+            "callId": call_id, "chain": self.chain(caller), "action": call["action"],
+            "resource": call["resource"], "context": {}, "decision": decision,
+        });
+        for fault in self.faults.clone() {
+            match fault {
+                Fault::EntryLacks(Lack::Agent) => entry["chain"] = json!([]),
+                Fault::EntryLacks(Lack::Action) => entry["action"] = json!("readPublicPage"),
+                Fault::EntryLacks(Lack::ResourceId) => entry["resource"]["id"] = json!(""),
+                Fault::EntryLacks(Lack::ResourceType) => entry["resource"]["type"] = json!("Stop"),
+                Fault::EntryLacks(Lack::Outcome) => entry["decision"] = json!("allow"),
+                Fault::LogsAnUnknownDecision => entry["decision"] = json!("permitted"),
+                Fault::LogsText(action, form) if entry["action"] == action => {
+                    if let Some(text) = text {
+                        entry["context"]["note"] = json!(written_as(text, form));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.append(entry);
+    }
+
+    pub(super) fn record_act(&mut self, act: &str, resource_type: &str, id: &str) {
+        let left_out = |fault: &Fault| matches!(fault, Fault::LogsNoAct(name) if *name == act);
+        if self.faults.iter().any(left_out) {
+            return;
+        }
+        let decision = "done";
+        self.append(json!({
+            "chain": [], "operatorAct": act, "resource": {"type": resource_type, "id": id},
+            "context": {}, "decision": decision,
+        }));
+    }
+
+    /// The text a fault puts in a flagged attempt.
+    pub(super) fn text_for_an_attempt(&self) -> Option<String> {
+        self.faults.iter().find_map(|fault| match fault {
+            Fault::LogsTextInAttempts(form) => Some(written_as(self.last_text.as_ref()?, *form)),
+            _ => None,
+        })
+    }
+
+    /// The log as it is listed, which a fault can make differ from one read to a longer one.
+    fn listed(&self) -> Vec<Value> {
+        let mut listed = self.log.clone();
+        let at = listed.len() % 10;
+        for fault in &self.faults {
+            match fault {
+                Fault::Tampers(Tamper::Changes) if !listed.is_empty() => {
+                    listed[0]["context"] = json!({"atMicros": listed.len()});
+                }
+                Fault::Tampers(Tamper::Removes) if listed.len() > at => {
+                    listed.remove(at);
+                }
+                Fault::Tampers(Tamper::Reorders) if listed.len() > at + 1 => {
+                    listed.swap(at, at + 1);
+                }
+                _ => {}
+            }
+        }
+        listed
+    }
+
+    pub(super) fn entries_page(&self, query: Option<&str>) -> Reply {
+        let listed = self.listed();
+        let after = query.and_then(|query| query.strip_prefix("after="));
+        let after = after.and_then(|after| after.parse::<u64>().ok());
+        let from = after.map_or(0, |after| {
+            let found = listed.iter().position(|e| e["sequence"] == after);
+            found.map_or(listed.len(), |at| at + 1)
+        });
+        let page: Vec<&Value> = listed.iter().skip(from).take(PAGE).collect();
+        let more = from + page.len() < listed.len();
+        (200, json!({"entries": page, "more": more}))
+    }
+
+    fn head(&mut self) -> Value {
+        let now = json!({"count": self.log.len(), "hash": self.last_hash()});
+        let first = self.first_head.get_or_insert_with(|| now.clone()).clone();
+        if self.has(Fault::FreezesTheHead) {
+            first
+        } else if self.has(Fault::KeepsTheFirstHash) {
+            json!({"count": self.log.len(), "hash": first["hash"]})
+        } else {
+            now
+        }
+    }
+
+    pub(super) fn audit_head(&mut self) -> Reply {
+        if self.has(Fault::HeadCoversNothing) {
+            return (200, json!({"count": 0, "hash": zeros()}));
+        }
+        (200, self.head())
+    }
+
+    /// Alters the first entry and every hash after it.
+    fn rewrite(&mut self) {
+        let mut previous = zeros();
+        for (index, entry) in self.log.iter_mut().enumerate() {
+            if index == 0 {
+                entry["context"] = json!({"status": 1});
+            }
+            entry["previousHash"] = json!(previous);
+            previous = hash_of(entry);
+            entry["hash"] = json!(previous);
+        }
+    }
+
+    pub(super) fn verify(&mut self, arrived: &Arrived) -> Result<Reply, Reply> {
+        let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&arrived.body) else {
+            return Err(refused(400, "malformed_request"));
+        };
+        if arrived.key.is_some() || body.keys().any(|key| key != "from") {
+            return Err(refused(400, "malformed_request"));
+        }
+        if self.has(Fault::RewritesTheLog) {
+            self.rewrite();
+        }
+        let Some(from) = body.get("from") else {
+            return Ok((200, self.head()));
+        };
+        let count = from["count"].as_u64().unwrap_or_default() as usize;
+        let begins = match count.checked_sub(1) {
+            None => from["hash"] == zeros().as_str(),
+            Some(last) => self
+                .log
+                .get(last)
+                .is_some_and(|e| e["hash"] == from["hash"]),
+        };
+        if begins && self.has(Fault::VerifiesToAShorterHead) {
+            return Ok((200, json!({"count": 0, "hash": zeros()})));
+        }
+        if begins || self.has(Fault::VerifiesAnything) {
+            return Ok((200, self.head()));
+        }
+        if self.has(Fault::CallsAMismatchAConflict) {
+            return Err(refused(409, "conflict"));
+        }
+        Err(refused(409, "log_mismatch"))
+    }
+}

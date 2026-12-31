@@ -89,6 +89,84 @@ pub enum Fault {
     ShowsAnUnreadableTime,
     /// The right instant at `+02:00`.
     GivesTimesAtAnOffset(Place),
+    /// `readPublished` takes a token once a cap is set.
+    PublishedNeedsATokenWithACap,
+    PublishedNeedsAToken,
+    NoThreshold,
+    /// The threshold is a string, or a fraction.
+    ThresholdIs(&'static str),
+    NoCapPublished,
+    /// The published cap is not the one set.
+    PublishesAnotherCap,
+    /// A kind approved through `decide` is not listed.
+    DoesNotListApprovedKinds,
+    ListsKindsBeforeApproval,
+    ListsAnApprovedKindTwice,
+    ListsAnApprovedKindWithAnotherList,
+    /// An approved name with another list is carried out at once.
+    ReusesAKindName,
+    /// It is answered `held`, and carried out with nobody deciding.
+    RunsAReusedNameUndecided,
+    /// It is refused, and the agents of the kind get the other list.
+    ReplacesAKindsList,
+    /// Conforming: it waits for a person.
+    HoldsAReusedName,
+    /// `done`, and the subordinate gets the approved list.
+    // It contradicts the interface, which refuses the name; the interface list is to judge that.
+    CreatesWithTheApprovedList,
+    /// An approved name with another list is answered with this outcome and reason.
+    AnswersAReusedName(&'static str, &'static str),
+    /// `stop` answers 200 to anyone and stops nothing.
+    IgnoresTheStop,
+    /// The head, as read and as `verify` gives it, stays as it was first given.
+    FreezesTheHead,
+    /// The head's count grows and its hash stays as it was first given.
+    KeepsTheFirstHash,
+    /// No entry for a call with this decision.
+    LogsNoCall(&'static str),
+    EntryLacks(Lack),
+    LogsAnUnknownDecision,
+    LogsNoAct(&'static str),
+    /// The entry of this action holds its text.
+    LogsText(&'static str, TextAs),
+    LogsTextInAttempts(TextAs),
+    /// What is listed changes as the log grows.
+    Tampers(Tamper),
+    /// The head covers no entry.
+    HeadCoversNothing,
+    /// Before it checks, an early entry is altered.
+    RewritesTheLog,
+    VerifiesAnything,
+    VerifiesToAShorterHead,
+    CallsAMismatchAConflict,
+}
+
+/// What a call's entry gets wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lack {
+    Agent,
+    Action,
+    ResourceId,
+    ResourceType,
+    Outcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAs {
+    Plain,
+    Upper,
+    Percent,
+    Base64,
+    Base64Url,
+    Base64OfALongerText,
+    Hex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tamper {
+    Changes,
+    Removes,
+    Reorders,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,4 +249,12 @@ pub enum Op {
     ReadAgent,
     ListAgents,
     ListKinds,
+    /// `readPublished`, once a cap is set, so that the guard has had its answer.
+    Published,
+    SetCap,
+    Retirement,
+    AuditEntries,
+    Attempts,
+    AuditHead,
+    Verify,
 }

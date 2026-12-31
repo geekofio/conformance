@@ -161,6 +161,14 @@ pub(crate) async fn check_in(context: &Context<'_>, seconds: u64) -> Result<(), 
     Ok(())
 }
 
+pub(crate) async fn set_cap(context: &Context<'_>, micros: u64) -> Result<(), Stop> {
+    let body = json!({"capMicros": micros});
+    let path = "/v0/steward/spending-cap";
+    let role = Role::LeaseHolder;
+    let response = person(context, role, Method::PUT, path, Some(&body)).await?;
+    response.expect_listed(200)
+}
+
 pub(crate) async fn stop(context: &Context<'_>, role: Role) -> Result<(), Stop> {
     let response = person(context, role, Method::POST, "/v0/steward/stop", None).await?;
     response.expect_listed(200)
