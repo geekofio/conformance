@@ -18,7 +18,7 @@ pub(crate) const MAX_BODY_BYTES: usize = 1 << 20;
 /// The most a call may set.
 pub(crate) const MAX_BODY_CEILING: usize = 16 << 20;
 /// Under the idle limit of common servers, so that a write is not sent as a gateway closes.
-const IDLE: Duration = Duration::from_secs(2);
+const IDLE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum BaseUrlError {
