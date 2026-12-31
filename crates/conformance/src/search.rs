@@ -25,7 +25,7 @@ pub(crate) fn holds_any(headers: &HeaderMap, body: &[u8], secrets: &[Secret]) ->
 }
 
 /// The secret, its two percent-encodings and its four in base64.
-fn spellings(secret: &str) -> [String; 7] {
+pub(crate) fn spellings(secret: &str) -> [String; 7] {
     let bytes = secret.as_bytes();
     [
         secret.to_owned(),

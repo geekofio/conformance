@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::statuses;
+use super::{statuses, time};
 use crate::call::Response;
 use crate::context::Context;
 use crate::credentials::{Role, Secret};
@@ -132,7 +132,19 @@ pub(crate) async fn read_instance(context: &Context<'_>) -> Result<Instance, Sto
 }
 
 pub(crate) async fn read_lease(context: &Context<'_>) -> Result<Lease, Stop> {
-    read(context, "/v0/steward/lease").await
+    let lease = read(context, "/v0/steward/lease").await?;
+    lease_times(context, &lease);
+    Ok(lease)
+}
+
+/// Notes what is wrong with a time and goes on, so that the lease is still restored.
+fn lease_times(context: &Context<'_>, lease: &Lease) {
+    let times = [Some(&lease.now), lease.expires_at.as_ref()];
+    for text in times.into_iter().flatten() {
+        if time::read(context, text).is_none() {
+            let _ = context.errored("a time of the lease is not an RFC 3339 date-time");
+        }
+    }
 }
 
 pub(crate) async fn check_in(context: &Context<'_>, seconds: u64) -> Result<(), Stop> {
@@ -141,7 +153,9 @@ pub(crate) async fn check_in(context: &Context<'_>, seconds: u64) -> Result<(), 
     let role = Role::LeaseHolder;
     let response = person(context, role, Method::POST, path, Some(&body)).await?;
     response.expect_listed(200)?;
-    if response.json::<Lease>()?.state != "current" {
+    let lease: Lease = response.json()?;
+    lease_times(context, &lease);
+    if lease.state != "current" {
         return Err(response.fail("the lease is not current after a check-in"));
     }
     Ok(())
@@ -231,9 +245,10 @@ pub(crate) async fn searched_call<'c>(
     let said = &answer.said;
     if statuses::of_call(&said.outcome, said.reason.as_deref()) != Some(answer.response.status) {
         let status = answer.response.status;
-        return Err(answer.response.error(format!(
+        // Recorded and carried on: what the test goes on to find may still fail it.
+        let _ = answer.response.error(format!(
             "`call` answered {status}, which is not the status of what it says"
-        )));
+        ));
     }
     Ok(answer)
 }

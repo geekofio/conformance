@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::world::World;
-use super::{Arrived, Fault, Form, Leak, Op, Side};
+use super::{Arrived, Fault, Form, Leak, Op, Place, Side};
 
 fn operation(arrived: &Arrived) -> Option<Op> {
     let path = arrived.path.as_str();
@@ -66,6 +66,32 @@ fn encoded(token: &str, form: Form) -> String {
     }
 }
 
+/// The same instant written at `+02:00`. The stand-in's hours are early enough not to roll over.
+fn shift(time: &mut Value) {
+    let Some(text) = time.as_str() else {
+        return;
+    };
+    let hour: u32 = text[11..13].parse().unwrap();
+    let rest = text[13..].replace('Z', "+02:00");
+    *time = json!(format!("{}{:02}{rest}", &text[..11], hour + 2));
+}
+
+fn offset(arrived: &Arrived, place: Place, body: &mut Value) {
+    let path = arrived.path.as_str();
+    let fields: &[&str] = match place {
+        Place::Agent if operation(arrived) == Some(Op::ReadAgent) => &["/expiresAt"],
+        Place::Agent if path.starts_with("/v0/calls") => &["/result/agent/expiresAt"],
+        Place::Payload if operation(arrived) == Some(Op::ShowRequest) => &["/payload/expiresAt"],
+        Place::Lease if path.starts_with("/v0/steward/lease") => &["/now", "/expiresAt"],
+        _ => &[],
+    };
+    for field in fields {
+        if let Some(time) = body.pointer_mut(field) {
+            shift(time);
+        }
+    }
+}
+
 impl World {
     pub(super) fn broken(&self, arrived: &Arrived, status: &mut u16, body: &mut Value) {
         let asked: Value = serde_json::from_slice(&arrived.body).unwrap_or_default();
@@ -79,6 +105,7 @@ impl World {
                 Fault::ServerError(op) if matches(op) => *status = 500,
                 Fault::UnknownOutcome(op) if matches(op) => body["outcome"] = json!("pending"),
                 Fault::AnswersUnder(name, other) if matches(Op::Call(name)) => *status = other,
+                Fault::GivesTimesAtAnOffset(place) => offset(arrived, place, body),
                 _ => {}
             }
         }
@@ -123,6 +150,11 @@ impl World {
             Leak::Published => arrived.path == "/v0/published",
             Leak::PeopleKinds => people && arrived.path == "/v0/kinds",
             Leak::PeoplePublished => people && arrived.path == "/v0/published",
+            Leak::InCall(name) => {
+                let asked: Value = serde_json::from_slice(&arrived.body).unwrap_or_default();
+                calls && asked["action"] == name
+            }
+            Leak::InReadAgent(_) => operation(arrived) == Some(Op::ReadAgent),
         };
         if !here {
             return (plain(body), None);
@@ -130,10 +162,12 @@ impl World {
         if leak == Leak::Header {
             return (plain(body), Some(format!("Bearer {token}")));
         }
-        body["detail"] = match leak {
-            Leak::Encoded(form) => json!(encoded(&token, form)),
-            _ => json!(token),
-        };
+        match leak {
+            // `aa` sorts before every field of an agent, so it is in the logged excerpt.
+            Leak::InReadAgent(form) => body["aa"] = json!(encoded(&token, form)),
+            Leak::Encoded(form) => body["detail"] = json!(encoded(&token, form)),
+            _ => body["detail"] = json!(token),
+        }
         let mut sent = plain(body);
         if leak == Leak::Escaped {
             let first = token.chars().next().unwrap_or_default();

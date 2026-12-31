@@ -51,7 +51,8 @@ pub(crate) fn of_call(outcome: &str, reason: Option<&str>) -> Option<u16> {
     match outcome {
         "done" => Some(200),
         "held" | "allowed" => Some(202),
-        "refused" => of(reason?),
+        // The 502 reasons are `Failed` only: `refused` says that nothing was done.
+        "refused" => of(reason.filter(|r| *r == "overtaken" || !FAILED.contains(r))?),
         "failed" => of(reason.filter(|reason| FAILED.contains(reason))?),
         _ => None,
     }
@@ -73,6 +74,8 @@ mod tests {
         for (outcome, reason) in [
             ("refused", None),
             ("refused", Some("banana")),
+            ("refused", Some("effect_failed")),
+            ("refused", Some("effect_unknown")),
             ("failed", None),
             ("failed", Some("stopped")),
             ("pending", None),

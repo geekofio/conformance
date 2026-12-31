@@ -87,6 +87,17 @@ pub enum Fault {
     AnswersUnder(&'static str, u16),
     /// `showRequest` gives a payload whose `expiresAt` is no time.
     ShowsAnUnreadableTime,
+    /// The right instant at `+02:00`.
+    GivesTimesAtAnOffset(Place),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// An agent's `expiresAt`, as read and as a `done` call gives it.
+    Agent,
+    /// The payload `showRequest` gives.
+    Payload,
+    Lease,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +116,10 @@ pub enum Leak {
     PeopleKinds,
     /// In the published numbers read at the people's base URL only.
     PeoplePublished,
+    /// In the answer to a `call` of this action.
+    InCall(&'static str),
+    /// Encoded, in the first field of what `readAgent` answers.
+    InReadAgent(Form),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +157,8 @@ pub enum Change {
     Status,
     /// An `expiresAt` that is no time.
     Time,
+    /// The agent exists and the `done` result does not give it.
+    NoAgent,
 }
 
 /// An operation, or `call` with one action.

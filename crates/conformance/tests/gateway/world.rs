@@ -264,7 +264,12 @@ impl World {
         if change == Some(Change::Result) {
             shown["budgetMicros"] = json!(agent.budget + 1);
         }
-        let (_, done) = done(&call_id, "createSubordinate", json!({"agent": shown}));
+        let result = if change == Some(Change::NoAgent) {
+            json!({})
+        } else {
+            json!({"agent": shown})
+        };
+        let (_, done) = done(&call_id, "createSubordinate", result);
         if change != Some(Change::Nothing) {
             self.agents.insert(subordinate, agent);
         }

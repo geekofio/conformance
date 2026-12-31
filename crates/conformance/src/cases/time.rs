@@ -1,5 +1,23 @@
 //! RFC 3339 times, compared as instants.
 
+use crate::context::Context;
+
+/// A time the gateway sent. openapi.yaml has times in UTC, so another offset fails the test,
+/// which goes on.
+pub(crate) fn read(context: &Context<'_>, text: &str) -> Option<Moment> {
+    let read = moment(text)?;
+    if !in_utc(text) {
+        let _ = context.failed("the gateway sent a time that is not in UTC");
+    }
+    Some(read)
+}
+
+fn in_utc(text: &str) -> bool {
+    ["Z", "z", "+00:00", "-00:00"]
+        .iter()
+        .any(|utc| text.ends_with(utc))
+}
+
 /// Seconds since 1970 in UTC, and the digits of the fraction with no trailing zero.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Moment {

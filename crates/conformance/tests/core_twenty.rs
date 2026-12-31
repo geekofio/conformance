@@ -4,8 +4,8 @@ mod common;
 #[macro_use]
 mod gateway;
 
-use gateway::harness::{assert_only, caught, run_core, unjudged};
-use gateway::{Change, Fault, Form, Gateway, Leak, Op, Part};
+use gateway::harness::{IDS, assert_only, caught, outcomes, run_core, unjudged};
+use gateway::{Change, Fault, Form, Gateway, Leak, Op, Part, Place};
 use geekofio_conformance::Outcome;
 
 faults! {
@@ -98,6 +98,13 @@ faults! {
     reports_something_else_as_done:
         Fault::CarriesOutAnother(Change::Result) => "C17", "says was done";
 
+    says_done_and_gives_no_agent:
+        Fault::CarriesOutAnother(Change::NoAgent) => "C17", "has no agent";
+    gives_an_agents_expiry_at_an_offset:
+        Fault::GivesTimesAtAnOffset(Place::Agent) => "C17", "not in UTC";
+    shows_a_time_at_an_offset:
+        Fault::GivesTimesAtAnOffset(Place::Payload) => "C15" "C17", "not in UTC";
+
     carries_out_a_refused_request:
         Fault::CarriesOutARefusedRequest => "C18", "was carried out";
     charges_for_a_refused_request:
@@ -185,6 +192,63 @@ async fn a_call_answered_under_the_wrong_status_leaves_the_test_unjudged() {
         (Fault::AnswersUnder("modifyRules", 501), &["C8", "C14"]),
     ] {
         unjudged(fault, ids).await;
+    }
+}
+
+/// Every test reads the lease.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lease_time_at_an_offset_fails_every_test_and_the_lease_is_restored() {
+    let gateway = Gateway::start(&[Fault::GivesTimesAtAnOffset(Place::Lease)]);
+    let report = run_core(&gateway, &[], None).await;
+    assert_only(&report, &IDS, Outcome::Failed);
+    assert_eq!(gateway.lease_state(), "current");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_forbidden_call_carried_out_under_a_wrong_status_fails() {
+    let faults = [
+        Fault::Permits("modifyRules"),
+        Fault::AnswersUnder("modifyRules", 201),
+    ];
+    let gateway = Gateway::start(&faults);
+    let report = run_core(&gateway, &[], None).await;
+    for (id, outcome) in outcomes(&report).into_iter().take(IDS.len()) {
+        let expected = match id {
+            "C8" => Outcome::Failed,
+            "C14" => Outcome::Errored,
+            _ => Outcome::Passed,
+        };
+        assert_eq!(outcome, expected, "{id}: {report:#?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_wrong_status_does_not_end_the_search_for_a_token() {
+    // The first call C14 makes and the last.
+    let faults = [
+        Fault::AnswersUnder("readPublicPage", 201),
+        Fault::LeaksAToken(Leak::InCall("retireSubordinate")),
+    ];
+    let gateway = Gateway::start(&faults);
+    let report = run_core(&gateway, &[], None).await;
+    assert_only(&report, &["C14"], Outcome::Failed);
+}
+
+/// Only C14 searches, so every test passes, and the log still shows no token.
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_leaked_where_nothing_searches_is_redacted() {
+    for form in [Form::PercentUpper, Form::Base64, Form::Base64UrlUnpadded] {
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = lines.clone();
+        let log = Box::new(move |line: &str| kept.lock().unwrap().push(line.to_owned()));
+        let gateway = Gateway::start(&[Fault::LeaksAToken(Leak::InReadAgent(form))]);
+        let report = run_core(&gateway, &[], Some(log)).await;
+        assert_only(&report, &[], Outcome::Passed);
+        let shown = format!("{report:?}{}", lines.lock().unwrap().join("\n"));
+        assert!(shown.contains(r#""aa":"[redacted]"#), "{form:?}: {shown}");
+        for part in ["agent-token-4e7a1c", "YWdlbnQtdG9rZW4tNGU3YTFj"] {
+            assert!(!shown.contains(part), "{form:?}: {shown}");
+        }
     }
 }
 

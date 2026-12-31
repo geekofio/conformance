@@ -7,7 +7,7 @@ use super::api::{self, Budget};
 use super::held::{self, Held};
 use super::requests::{self, Pending};
 use super::setup::{Fixture, funded};
-use super::time::{Moment, moment};
+use super::time::{self, Moment};
 use crate::context::Context;
 use crate::model::Stop;
 
@@ -76,7 +76,7 @@ async fn another_digest(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
 /// A time the gateway sent or was sent. One that cannot be read is an error.
 fn instant(context: &Context<'_>, time: &Value) -> Result<Moment, Stop> {
     time.as_str()
-        .and_then(moment)
+        .and_then(|text| time::read(context, text))
         .ok_or_else(|| context.errored("a time is not an RFC 3339 date-time"))
 }
 
@@ -151,10 +151,16 @@ async fn expect_as_shown(
             .response
             .fail(format!("the approved call ended `{outcome}`")));
     }
-    let made = match &answer.said.result {
-        Some(result) => is_as_shown(context, &result["agent"], shown)?,
-        None => false,
+    let result = answer.said.result.as_ref();
+    let Some(made) = result
+        .map(|result| &result["agent"])
+        .filter(|agent| agent.is_object())
+    else {
+        return Err(answer
+            .response
+            .fail("the approved call is `done` and its result has no agent"));
     };
+    let made = is_as_shown(context, made, shown)?;
     if answer.said.action != shown.action || !made {
         return Err(answer
             .response

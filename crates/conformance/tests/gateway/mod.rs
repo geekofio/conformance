@@ -23,7 +23,7 @@ use hyper::{Request, Response, StatusCode};
 use serde_json::Value;
 
 use crate::common::server::Server;
-pub use faults::{Change, Fault, Form, Leak, Op, Part};
+pub use faults::{Change, Fault, Form, Leak, Op, Part, Place};
 use world::World;
 
 pub const LEASE_HOLDER_TOKEN: &str = "lease-holder-token-5d1e8a4c";

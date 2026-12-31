@@ -9,6 +9,7 @@ use super::api::{self, Agent, Instance, fresh, person};
 use crate::context::Context;
 use crate::credentials::Role;
 use crate::model::{Stop, StopKind};
+use crate::search;
 
 const CAP_MICROS: u64 = 100_000_000;
 const FUNDING_MICROS: u64 = 10_000_000;
@@ -149,6 +150,10 @@ pub(crate) async fn funded(
     response.expect_listed(201)?;
     let issued: Issued = response.json()?;
     let token = context.secret(&issued.token);
+    // Any test's answer could echo it encoded, so no report or log line shows those either.
+    for spelling in search::spellings(&issued.token) {
+        context.secret(&spelling);
+    }
     context.issued.borrow_mut().push(token.clone());
     Ok(Agent { id, token })
 }
