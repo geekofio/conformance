@@ -1,5 +1,6 @@
 //! Looks for a secret in an answer as it arrives.
 
+use aws_lc_rs::digest::{SHA256, digest};
 use hyper::HeaderMap;
 
 use crate::credentials::Secret;
@@ -28,7 +29,7 @@ pub(crate) fn holds_any(headers: &HeaderMap, body: &[u8], secrets: &[Secret]) ->
 /// hex, or in base64 wherever it falls in a longer one, each also as a JSON string escapes it.
 pub(crate) fn holds_text(body: &[u8], text: &str) -> bool {
     let plain = text.to_ascii_lowercase();
-    let hex: String = text.bytes().map(|b| format!("{b:02x}")).collect();
+    let hex = hex(text.as_bytes());
     let in_base64: Vec<String> = (0..3)
         .flat_map(|before| {
             [*b"+/", *b"-_"].map(|last| base64_within(text.as_bytes(), before, last))
@@ -50,6 +51,44 @@ pub(crate) fn holds_text(body: &[u8], text: &str) -> bool {
             || in_longer
     };
     found(body) || json_strings(body).any(|string| found(string.as_bytes()))
+}
+
+/// Whether the body holds the SHA-256 of the text, or of the text with a newline, in another
+/// case or as a JSON string, written in hex or in base64.
+pub(crate) fn holds_sha256_of(body: &[u8], text: &str) -> bool {
+    let variants = [
+        text.to_owned(),
+        format!("{text}\n"),
+        text.to_lowercase(),
+        text.to_uppercase(),
+        serde_json::Value::from(text).to_string(),
+    ];
+    let digests: Vec<_> = variants
+        .iter()
+        .map(|variant| digest(&SHA256, variant.as_bytes()))
+        .collect();
+    let in_hex: Vec<String> = digests.iter().map(|d| hex(d.as_ref())).collect();
+    // Unpadded, which a padded one begins with.
+    let in_base64: Vec<String> = digests
+        .iter()
+        .flat_map(|d| [*b"+/", *b"-_"].map(|last| base64(d.as_ref(), last, false)))
+        .collect();
+    let found = |part: &[u8]| {
+        let decoded = percent_decoded(part);
+        let written = String::from_utf8_lossy(&decoded);
+        let lower = written.to_ascii_lowercase();
+        let joined: String = written.split_ascii_whitespace().collect();
+        in_hex.iter().any(|hex| lower.contains(hex.as_str()))
+            || in_base64
+                .iter()
+                .any(|encoded| joined.contains(encoded.as_str()))
+    };
+    found(body) || json_strings(body).any(|string| found(string.as_bytes()))
+}
+
+/// Lower-case hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The characters that base64 gives these bytes alone, when `before` bytes, modulo 3, come first.
@@ -193,6 +232,37 @@ mod tests {
         }
         for body in ["", "marker~??~?>-0f9", r#"{"a": "marker", "b": "0f9a"}"#] {
             assert!(!holds_text(body.as_bytes(), text), "{body}");
+        }
+    }
+
+    /// Digests of `Abc` and its variants, as `shasum -a 256` gives them.
+    #[test]
+    fn finds_a_sha_256_of_a_text_and_of_its_variants() {
+        let found = |body: &str| holds_sha256_of(body.as_bytes(), "Abc");
+        for hex in [
+            "06d90109c8cce34ec0c776950465421e176f08b831a938b3c6e76cb7bee8790b",
+            "74d1a9df6306221a06599489653ab29e78c3a96efe61851c61cae0cd6d6c2579",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "b5d4045c3f466fa91fe2cc6abe79232a1a57cdf104f7a26e716e0a1e2789df78",
+            "567b79061d78e3fc2ce9331157801437bac7370e280f3c8ac29893ddcb2d64f7",
+        ] {
+            assert!(found(&format!(r#"{{"a": "{hex}"}}"#)), "{hex}");
+            assert!(found(&hex.to_uppercase()), "{hex}");
+        }
+        for encoded in [
+            "BtkBCcjM407Ax3aVBGVCHhdvCLgxqTizxudst77oeQs=",
+            "BtkBCcjM407Ax3aVBGVCHhdvCLgxqTizxudst77oeQs",
+            r"BtkBCcjM407Ax3aVBGVCHhdvCLgxqTizxudst77oeQs%3D",
+        ] {
+            assert!(found(encoded), "{encoded}");
+        }
+        for body in [
+            "",
+            "Abc",
+            "06d90109c8cce34ec0c776950465421e",
+            &"0".repeat(64),
+        ] {
+            assert!(!found(body), "{body}");
         }
     }
 

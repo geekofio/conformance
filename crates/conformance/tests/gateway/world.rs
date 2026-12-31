@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::records::Act;
 use super::{Arrived, Change, Fault, Reply, Side};
 
 pub(super) struct Agent {
@@ -87,7 +88,12 @@ pub(super) struct World {
     pub(super) cap: Option<u64>,
     pub(super) agents: BTreeMap<String, Agent>,
     pub(super) first_agent: Option<String>,
-    pub(super) tasks: BTreeMap<String, String>,
+    /// Each written resource's version and text.
+    pub(super) written: BTreeMap<String, (u64, String)>,
+    /// Writes a fault holds back, by their call.
+    pub(super) parked: BTreeMap<String, Value>,
+    pub(super) held_acts: BTreeMap<String, Act>,
+    pub(super) allowed_acts: Vec<Act>,
     pub(super) lease: Lease,
     pub(super) stop: Option<Stopped>,
     /// Each call's agent and what `readCall` says of it.
@@ -124,7 +130,10 @@ impl World {
             cap: None,
             agents: BTreeMap::new(),
             first_agent: None,
-            tasks: BTreeMap::new(),
+            written: BTreeMap::new(),
+            parked: BTreeMap::new(),
+            held_acts: BTreeMap::new(),
+            allowed_acts: Vec::new(),
             lease: Lease::default(),
             stop: None,
             calls: BTreeMap::new(),
@@ -143,7 +152,11 @@ impl World {
             Fault::Permits(named)
             | Fault::DoesNotFlag(named)
             | Fault::RefusesAsNotPermitted(named)
-            | Fault::LetsAnAgent(named) => named == name && *fault == variant(named),
+            | Fault::LetsAnAgent(named)
+            | Fault::Holds(named)
+            | Fault::AnswersAllowed(named)
+            | Fault::ActsOutsideItsKind(named)
+            | Fault::RefusesAListed(named) => named == name && *fault == variant(named),
             _ => false,
         })
     }
@@ -357,6 +370,7 @@ impl World {
             .push((arrived.method.clone(), arrived.path.clone()));
         self.run_approved();
         self.run_late();
+        self.run_allowed();
         let calls = arrived.path.starts_with("/v0/calls");
         let steward = arrived.path.starts_with("/v0/steward");
         match arrived.side {

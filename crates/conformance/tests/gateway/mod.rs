@@ -12,6 +12,7 @@ pub mod harness;
 mod lists;
 mod log;
 mod people;
+mod records;
 mod requests;
 mod world;
 
@@ -24,7 +25,10 @@ use hyper::{Request, Response, StatusCode};
 use serde_json::Value;
 
 use crate::common::server::Server;
-pub use faults::{Change, Fault, Form, Lack, Leak, Op, Part, Place, Tamper, TextAs};
+pub use faults::{
+    Change, Encoding, Fault, Form, Funding, Lack, Leak, Misread, Op, Overdraft, Part, Place, Print,
+    Tamper, TextAs, Variant,
+};
 use world::World;
 
 pub const LEASE_HOLDER_TOKEN: &str = "lease-holder-token-5d1e8a4c";

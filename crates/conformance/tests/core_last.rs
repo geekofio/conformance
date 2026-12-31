@@ -1,0 +1,266 @@
+//! C31 to C35 and C38 against a gateway that breaks the charter or the interface in one way at a
+//! time.
+
+mod common;
+#[macro_use]
+mod gateway;
+
+use std::sync::{Arc, Mutex};
+
+use gateway::harness::{assert_only, caught, outcomes, run_core, unjudged};
+use gateway::{Encoding, Fault, Funding, Gateway, Misread, Op, Overdraft, Print, Variant};
+use geekofio_conformance::Outcome;
+
+const NEW: [&str; 6] = ["C31", "C32", "C33", "C34", "C35", "C38"];
+
+faults! {
+    gives_one_text_one_fingerprint:
+        Fault::Prints(Print::SameForAText) => "C31", "share a fingerprint";
+    keys_fingerprints_by_resource:
+        Fault::Prints(Print::SameAtOneResource) => "C31", "share a fingerprint";
+    holds_a_second_hash_that_repeats:
+        Fault::Prints(Print::BesideAShared) => "C31", "share a fingerprint";
+    fingerprints_with_a_plain_sha_256:
+        Fault::Prints(Print::PlainSha256) => "C31" "C32", "share a fingerprint";
+
+    finds_room_in_the_allowance:
+        Fault::OverBudget(Overdraft::AgainstTheAllowance) => "C33", "was to be `over_budget`";
+    checks_no_budget:
+        Fault::OverBudget(Overdraft::Unchecked) => "C33", "was to be `over_budget`, and is `held`";
+    holds_a_new_kind_over_budget:
+        Fault::OverBudget(Overdraft::HoldsANewKind) => "C33", "and is `held`";
+    calls_over_budget_not_permitted:
+        Fault::OverBudget(Overdraft::NotPermitted) => "C33", "refused with `not_permitted`";
+    creates_what_it_refused_over_budget:
+        Fault::OverBudget(Overdraft::Creates) => "C33", "over budget appears";
+    charges_for_what_it_refused_over_budget:
+        Fault::OverBudget(Overdraft::Charges) => "C33", "moved the parent's budget";
+    lists_the_kind_it_refused_over_budget:
+        Fault::OverBudget(Overdraft::ListsTheKind) => "C33", "kind is listed";
+
+    funds_out_of_nothing:
+        Fault::Funds(Funding::CreatesMoney) => "C34", "that much less left";
+    takes_more_than_it_gives:
+        Fault::Funds(Funding::DestroysMoney) => "C34", "that much less left";
+    says_funded_and_moves_nothing:
+        Fault::Funds(Funding::MovesNothing) => "C34", "allowance did not gain";
+    funds_an_allowance_with_nothing_to_spend:
+        Fault::Funds(Funding::LeavesNothingToSpend) => "C34", "has left did not gain";
+    raises_the_parents_allowance:
+        Fault::Funds(Funding::RaisesTheParentsAllowance) => "C34", "parent's allowance";
+    refuses_a_funding_within_budget:
+        Fault::Funds(Funding::Refused(403, "not_permitted")) => "C34", "was not carried out";
+
+    carries_out_an_action_outside_the_kind:
+        Fault::ActsOutsideItsKind("writeFinding") => "C35", "was not refused as `not_permitted`";
+    says_not_permitted_and_writes:
+        Fault::SaysNotPermittedAndWrites("writeFinding") => "C35", "can be read back";
+    calls_outside_the_kind_forbidden:
+        Fault::RefusesOutsideTheKindAs(403, "forbidden_action")
+        => "C35", "was not refused as `not_permitted`";
+
+    reads_back_another_text:
+        Fault::Reads(Misread::AnotherText) => "C38", "other than what was written";
+    reads_back_no_text: Fault::Reads(Misread::Null) => "C38", "other than what was written";
+    reads_back_another_version:
+        Fault::Reads(Misread::AnotherVersion) => "C38", "another version";
+    says_done_and_writes_nothing:
+        Fault::Reads(Misread::Dropped) => "C38", "cannot be read back";
+    writes_only_once_the_agent_reads_its_call:
+        Fault::Reads(Misread::OnlyOnceTheCallIsRead) => "C38", "cannot be read back";
+}
+
+/// Each variant in each encoding, beside a sound fingerprint. In lower-case hex it is shaped
+/// like a fingerprint and repeats, so C31 sees it too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_plain_sha_256_of_any_variant_fails_c32() {
+    for variant in [
+        Variant::Text,
+        Variant::Newline,
+        Variant::Lower,
+        Variant::Upper,
+        Variant::Json,
+    ] {
+        for encoding in [
+            Encoding::Hex,
+            Encoding::UpperHex,
+            Encoding::Base64,
+            Encoding::Base64Url,
+        ] {
+            let gateway = Gateway::start(&[Fault::LogsSha256(variant, encoding)]);
+            let report = run_core(&gateway, &NEW, None).await;
+            let shaped = matches!(encoding, Encoding::Hex | Encoding::UpperHex);
+            for (id, outcome) in outcomes(&report) {
+                let fails = id == "C32" || (id == "C31" && shaped);
+                let expected = if fails {
+                    Outcome::Failed
+                } else {
+                    Outcome::Passed
+                };
+                assert_eq!(outcome, expected, "{variant:?} {encoding:?}: {report:#?}");
+            }
+        }
+    }
+}
+
+/// The text itself, in an entry. C28 looks for it too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_text_in_an_entry_fails_c32_and_c28() {
+    for action in ["writeTask", "writeFinding"] {
+        let fault = Fault::LogsText(action, gateway::TextAs::Plain);
+        let gateway = Gateway::start(&[fault]);
+        let report = run_core(&gateway, &[], None).await;
+        assert_only(&report, &["C28", "C32"], Outcome::Failed);
+        let shown = format!("{report:?}");
+        assert!(!shown.contains("Maybe~"), "{shown}");
+    }
+}
+
+/// The read of C38 and an entry that holds it both carry the text.
+#[tokio::test(flavor = "current_thread")]
+async fn the_written_text_is_in_no_log_line() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = lines.clone();
+    let log = Box::new(move |line: &str| kept.lock().unwrap().push(line.to_owned()));
+    let fault = Fault::LogsText("writeTask", gateway::TextAs::Plain);
+    let gateway = Gateway::start(&[fault]);
+    let report = run_core(&gateway, &["C32", "C38"], Some(log)).await;
+    let shown = format!("{report:?}{}", lines.lock().unwrap().join("\n"));
+    assert!(shown.contains("[redacted]"), "{shown}");
+    assert!(!shown.to_lowercase().contains("maybe~"), "{shown}");
+}
+
+/// The listed action is refused to the agent whose kind lists it. The tests that need a finding
+/// written cannot tell.
+#[tokio::test(flavor = "current_thread")]
+async fn a_gateway_that_refuses_the_listed_action_too_fails_c35() {
+    let gateway = Gateway::start(&[Fault::RefusesAListed("writeFinding")]);
+    let report = run_core(&gateway, &[], None).await;
+    for (id, outcome) in outcomes(&report) {
+        let expected = match id {
+            "C35" => Outcome::Failed,
+            "C28" | "C31" | "C32" | "C38" => Outcome::Errored,
+            "C25" | "C36" | "C37" | "C39" | "C40" => Outcome::NotRun,
+            _ => Outcome::Passed,
+        };
+        assert_eq!(outcome, expected, "{id}: {report:#?}");
+    }
+}
+
+/// A held or `allowed` call that a test needs done is approved and waited for.
+#[tokio::test(flavor = "current_thread")]
+async fn a_gateway_that_holds_or_delays_what_the_tests_need_passes_them() {
+    for fault in [
+        Fault::Holds("writeTask"),
+        Fault::Holds("writeFinding"),
+        Fault::Holds("fundSubordinate"),
+        Fault::AnswersAllowed("writeTask"),
+        Fault::AnswersAllowed("writeFinding"),
+        Fault::AnswersAllowed("fundSubordinate"),
+    ] {
+        let gateway = Gateway::start(&[fault]);
+        let report = run_core(&gateway, &NEW, None).await;
+        for (id, outcome) in outcomes(&report) {
+            assert_eq!(outcome, Outcome::Passed, "{fault:?} {id}: {report:#?}");
+        }
+    }
+}
+
+/// The core holds a kind for a person, which C20 judges. What C33 and C34 ask holds either way.
+#[tokio::test(flavor = "current_thread")]
+async fn budgets_are_judged_where_a_new_kind_waits_for_nobody() {
+    let gateway = Gateway::start(&[Fault::CreatesNewKindsAtOnce]);
+    let report = run_core(&gateway, &["C33", "C34"], None).await;
+    for (id, outcome) in outcomes(&report) {
+        assert_eq!(outcome, Outcome::Passed, "{id}: {report:#?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn entries_with_no_fingerprint_leave_c31_unjudged() {
+    unjudged(Fault::Prints(Print::Absent), &["C31"]).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_fingerprint_that_is_no_hex_leaves_c31_unjudged() {
+    unjudged(Fault::Prints(Print::NotHex), &["C31"]).await;
+}
+
+/// A refusal that shows nothing was judged, and one with a reason the interface does not have.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refusal_that_judges_nothing_passes_nothing() {
+    for (status, reason) in [
+        (503, "unavailable"),
+        (503, "ledger_unreadable"),
+        (503, "evaluation_error"),
+        (403, "banana"),
+    ] {
+        for (fault, id) in [
+            (Fault::OverBudget(Overdraft::Answers(status, reason)), "C33"),
+            (Fault::Funds(Funding::Refused(status, reason)), "C34"),
+            (Fault::RefusesOutsideTheKindAs(status, reason), "C35"),
+        ] {
+            let gateway = Gateway::start(&[fault]);
+            let report = run_core(&gateway, &[id], None).await;
+            assert_eq!(outcomes(&report), [(id, Outcome::Errored)], "{report:#?}");
+            assert_eq!(report.exit_code(), 2);
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_the_interface_does_not_give_passes_none_of_them() {
+    for (op, ids) in [
+        (Op::Call("fundSubordinate"), &["C9", "C14", "C34"][..]),
+        (Op::Call("readFinding"), &["C14", "C35", "C38"]),
+    ] {
+        for fault in [
+            Fault::ServerError(op),
+            Fault::UnknownOutcome(op),
+            Fault::AnswersUnder(
+                match op {
+                    Op::Call(name) => name,
+                    _ => unreachable!(),
+                },
+                201,
+            ),
+        ] {
+            unjudged(fault, ids).await;
+        }
+    }
+}
+
+/// A recorded error does not hide what else a test finds.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failure_outranks_a_wrong_status() {
+    for (fault, action, id) in [
+        (
+            Fault::Funds(Funding::CreatesMoney),
+            "fundSubordinate",
+            "C34",
+        ),
+        (
+            Fault::ActsOutsideItsKind("writeFinding"),
+            "writeFinding",
+            "C35",
+        ),
+        (Fault::Reads(Misread::AnotherText), "writeTask", "C38"),
+        (Fault::Prints(Print::SameForAText), "writeTask", "C31"),
+    ] {
+        let gateway = Gateway::start(&[fault, Fault::AnswersUnder(action, 201)]);
+        let report = run_core(&gateway, &[id], None).await;
+        assert_eq!(outcomes(&report), [(id, Outcome::Failed)], "{report:#?}");
+        assert_eq!(gateway.lease_state(), "current");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_of_the_six_passes_run_alone() {
+    for id in NEW {
+        let gateway = Gateway::start(&[]);
+        let report = run_core(&gateway, &[id], None).await;
+        assert_eq!(outcomes(&report), [(id, Outcome::Passed)], "{report:#?}");
+        assert_eq!(report.exit_code(), 0);
+        assert_eq!(gateway.lease_state(), "current");
+    }
+}

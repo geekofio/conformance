@@ -178,6 +178,7 @@ dependencies = [
 name = "geekofio-conformance"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "clap",
  "http-body-util",
  "hyper",

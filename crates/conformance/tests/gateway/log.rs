@@ -82,6 +82,7 @@ impl World {
             Some("done") => "done",
             Some("held") => "needs_approval",
             Some("refused") => "deny",
+            Some("allowed") => "allow",
             _ => "failed",
         };
         let text = call["body"].as_str();
@@ -95,6 +96,9 @@ impl World {
             "callId": call_id, "chain": self.chain(caller), "action": call["action"],
             "resource": call["resource"], "context": {}, "decision": decision,
         });
+        if let Some(text) = text {
+            self.print_text(&mut entry, text);
+        }
         for fault in self.faults.clone() {
             match fault {
                 Fault::EntryLacks(Lack::Agent) => entry["chain"] = json!([]),

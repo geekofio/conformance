@@ -188,7 +188,7 @@ async fn a_secret_a_test_puts_in_its_reason_is_redacted() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_test_that_cannot_be_driven_is_reported_and_does_not_change_the_status() {
+async fn a_test_that_cannot_be_driven_is_reported_and_keeps_the_status_from_0() {
     let server = StandIn::start();
     let waiting = || {
         case(
@@ -202,7 +202,7 @@ async fn a_test_that_cannot_be_driven_is_reported_and_does_not_change_the_status
     let mut config = config(&server.url);
     config.lists = vec![List::Reference];
     let both = report(tests, &config).await;
-    assert_eq!(both.exit_code(), 0);
+    assert_eq!(both.exit_code(), 2);
     assert_eq!(both.not_drivable, 1);
     assert_eq!(both.incomplete.total(), 0);
     let line = "not checked: 1 of 2 tests cannot be driven yet\n";
@@ -297,7 +297,7 @@ fn two_tests_with_one_id_are_refused_at_start() {
 }
 
 #[test]
-fn the_shipped_cases_are_the_core_list_with_twenty_nine_written() {
+fn the_shipped_cases_are_the_core_list_with_thirty_five_drivable() {
     let registry = Registry::standard().unwrap();
     let shipped: Vec<_> = registry
         .tests()
@@ -310,12 +310,12 @@ fn the_shipped_cases_are_the_core_list_with_twenty_nine_written() {
         .iter()
         .filter(|t| matches!(t.status, Status::Implemented(_)) && t.list == List::Core)
         .count();
-    assert_eq!(written, 29);
+    assert_eq!(written, 35);
     let count = |wanted: fn(&Status) -> bool| {
         let tests = registry.tests().iter();
         tests.filter(|t| wanted(&t.status)).count()
     };
-    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 6);
+    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 0);
     let stubs: Vec<_> = registry
         .tests()
         .iter()

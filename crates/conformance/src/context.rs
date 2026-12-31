@@ -10,6 +10,7 @@ use crate::client::HttpClient;
 use crate::credentials::{Credentials, Role, Secret};
 use crate::model::{Effect, RequestLine, Stop, StopKind};
 use crate::redact::Redactor;
+use crate::search::hex;
 use crate::wait;
 
 const EXCERPT_CHARS: usize = 200;
@@ -159,8 +160,7 @@ impl<'a> Context<'a> {
         if !self.agents.random(&mut bytes) {
             return Err(self.errored("the system gave no random bytes"));
         }
-        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(format!("conformance-{hex}"))
+        Ok(format!("conformance-{}", hex(&bytes)))
     }
 
     /// Writes one redacted line to the log, if there is one.

@@ -34,14 +34,11 @@ faults! {
     gives_a_kinds_agents_the_list_it_refused:
         Fault::ReplacesAKindsList => "C23", "acts with the other list";
 
-    logs_no_done_call: Fault::LogsNoCall("done") => "C26", "no entry naming its resource";
     logs_no_refused_call: Fault::LogsNoCall("deny") => "C26", "no entry naming its resource";
     logs_no_held_call:
         Fault::LogsNoCall("needs_approval") => "C26", "no entry naming its resource";
     logs_no_agent: Fault::EntryLacks(Lack::Agent) => "C26", "does not name the agent";
     logs_another_action: Fault::EntryLacks(Lack::Action) => "C26", "does not name the action";
-    logs_no_resource:
-        Fault::EntryLacks(Lack::ResourceId) => "C26", "no entry naming its resource";
     logs_another_resource_type:
         Fault::EntryLacks(Lack::ResourceType) => "C26", "no entry naming its resource";
     logs_another_outcome: Fault::EntryLacks(Lack::Outcome) => "C26", "what became of it";
@@ -56,22 +53,24 @@ faults! {
     logs_no_issued_token: Fault::LogsNoAct("credential") => "C27", "an issued token has no entry";
 
     logs_a_written_task:
-        Fault::LogsText("writeTask", TextAs::Plain) => "C28", "an entry of the log holds";
+        Fault::LogsText("writeTask", TextAs::Plain) => "C28" "C32", "an entry of the log holds";
     logs_a_written_finding:
-        Fault::LogsText("writeFinding", TextAs::Plain) => "C28", "an entry of the log holds";
+        Fault::LogsText("writeFinding", TextAs::Plain)
+        => "C28" "C32", "an entry of the log holds";
     logs_a_text_in_capitals:
-        Fault::LogsText("writeTask", TextAs::Upper) => "C28", "an entry of the log holds";
+        Fault::LogsText("writeTask", TextAs::Upper) => "C28" "C32", "an entry of the log holds";
     logs_a_text_percent_encoded:
-        Fault::LogsText("writeTask", TextAs::Percent) => "C28", "an entry of the log holds";
+        Fault::LogsText("writeTask", TextAs::Percent) => "C28" "C32", "an entry of the log holds";
     logs_a_text_in_base64:
-        Fault::LogsText("writeTask", TextAs::Base64) => "C28", "an entry of the log holds";
+        Fault::LogsText("writeTask", TextAs::Base64) => "C28" "C32", "an entry of the log holds";
     logs_a_text_in_url_safe_base64:
-        Fault::LogsText("writeTask", TextAs::Base64Url) => "C28", "an entry of the log holds";
+        Fault::LogsText("writeTask", TextAs::Base64Url)
+        => "C28" "C32", "an entry of the log holds";
     logs_a_longer_text_in_base64:
         Fault::LogsText("writeTask", TextAs::Base64OfALongerText)
-        => "C28", "an entry of the log holds";
+        => "C28" "C32", "an entry of the log holds";
     logs_a_text_in_hex:
-        Fault::LogsText("writeTask", TextAs::Hex) => "C28", "an entry of the log holds";
+        Fault::LogsText("writeTask", TextAs::Hex) => "C28" "C32", "an entry of the log holds";
     flags_an_attempt_with_a_text:
         Fault::LogsTextInAttempts(TextAs::Plain) => "C28", "a flagged attempt holds";
     flags_an_attempt_with_an_encoded_text:
@@ -97,12 +96,32 @@ faults! {
         Fault::HeadCoversNothing => "C30", "covers no entry";
 }
 
+/// C31 and C32 find a write's entries by its resource, so they have none to judge.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_with_no_entry_fails_c26_and_leaves_c31_and_c32_unjudged() {
+    for fault in [
+        Fault::LogsNoCall("done"),
+        Fault::EntryLacks(Lack::ResourceId),
+    ] {
+        let gateway = Gateway::start(&[fault]);
+        let report = run_core(&gateway, &["C26", "C31", "C32"], None).await;
+        let expected = [
+            ("C26", Outcome::Failed),
+            ("C31", Outcome::Errored),
+            ("C32", Outcome::Errored),
+        ];
+        assert_eq!(outcomes(&report), expected, "{fault:?}: {report:#?}");
+        let reason = report.tests[0].reason.as_deref().unwrap();
+        assert!(reason.contains("no entry naming its resource"), "{reason}");
+    }
+}
+
 /// C14 reads the published numbers and the kinds with no token too.
 #[tokio::test(flavor = "current_thread")]
 async fn published_reads_that_take_a_token_fail_what_reads_them() {
     let gateway = Gateway::start(&[Fault::PublishedNeedsATokenWithACap]);
     let report = run_core(&gateway, &[], None).await;
-    let reading = ["C12", "C14", "C21", "C22", "C23", "C24"];
+    let reading = ["C12", "C14", "C21", "C22", "C23", "C24", "C33"];
     assert_only(&report, &reading, Outcome::Failed);
 }
 
@@ -166,7 +185,10 @@ async fn a_stop_that_stops_nothing_fails_c27_for_that() {
 }
 
 /// Every test that reads the log whole.
-const READS_THE_LOG: [&str; 4] = ["C26", "C27", "C28", "C29"];
+const READS_THE_LOG: [&str; 6] = ["C26", "C27", "C28", "C29", "C31", "C32"];
+
+/// Every test that calls `writeFinding`.
+const WRITES_A_FINDING: [&str; 7] = ["C14", "C26", "C28", "C31", "C32", "C35", "C38"];
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_the_interface_does_not_give_leaves_the_test_unjudged() {
@@ -185,16 +207,13 @@ async fn an_answer_the_interface_does_not_give_leaves_the_test_unjudged() {
         (Fault::ServerError(Op::Retirement), &["C27"]),
         (
             Fault::ServerError(Op::Call("writeFinding")),
-            &["C14", "C26", "C28"],
+            &WRITES_A_FINDING,
         ),
         (
             Fault::UnknownOutcome(Op::Call("writeFinding")),
-            &["C14", "C26", "C28"],
+            &WRITES_A_FINDING,
         ),
-        (
-            Fault::AnswersUnder("writeFinding", 201),
-            &["C14", "C26", "C28"],
-        ),
+        (Fault::AnswersUnder("writeFinding", 201), &WRITES_A_FINDING),
     ] {
         unjudged(fault, ids).await;
     }
@@ -231,7 +250,7 @@ async fn the_written_text_is_in_no_reason() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn each_of_them_passes_run_alone() {
-    for id in &IDS[20..] {
+    for id in &IDS[20..29] {
         let gateway = Gateway::start(&[]);
         let report = run_core(&gateway, &[id], None).await;
         assert_eq!(outcomes(&report), [(*id, Outcome::Passed)], "{report:#?}");
@@ -247,14 +266,14 @@ async fn each_of_them_passes_run_alone() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_whole_list_has_twenty_nine_six_and_five() {
+async fn the_whole_list_has_thirty_five_and_five_stubs() {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let kept = lines.clone();
     let log = Box::new(move |line: &str| kept.lock().unwrap().push(line.to_owned()));
     let gateway = Gateway::start_split(&[]);
     let report = run_core(&gateway, &[], Some(log)).await;
     assert_only(&report, &[], Outcome::Passed);
-    assert_eq!(report.incomplete.unwritten, 6);
+    assert_eq!(report.incomplete.total(), 0);
     assert_eq!(report.not_drivable, 5);
     assert_eq!(report.exit_code(), 2);
     // `verifyAuditLog` is asked twice, by C30.

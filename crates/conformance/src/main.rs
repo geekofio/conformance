@@ -13,21 +13,21 @@ use geekofio_conformance::{
 
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
-/// Only 29 of the 40 core tests are written, so it cannot say that a gateway conforms.
+/// The suite cannot drive 5 of the 40 core tests yet and has none of the interface list, so it
+/// cannot say that a gateway conforms.
 #[derive(Parser)]
 #[command(
     version,
     after_help = "A test that writes runs only if GET /v0/published says the gateway is a test \
                   instance, at each base URL if they differ.\n\n\
-                  Exit status: 0 if every selected test the suite can drive ran and passed; 1 if \
-                  any failed; otherwise 2: the command was wrong, nothing was checked in a \
-                  selected list, a test was errored (no connection, a timeout, an unreadable \
-                  answer) or the run is incomplete. It is incomplete if a test was not run, \
-                  because it lacks a credential or would write where it may not, or if the gateway \
-                  answered no_executor, which reports the test as not built. A core test the \
-                  suite has not written is reported as unwritten, and makes the run incomplete too. A test the suite \
-                  cannot drive yet is listed and counted as not checked, and does not change the \
-                  status."
+                  Exit status: 0 if every selected test ran and passed; 1 if any failed; \
+                  otherwise 2: the command was wrong, nothing was checked in a selected list, a \
+                  test was errored (no connection, a timeout, an unreadable answer), the suite \
+                  cannot drive a selected test yet or the run is incomplete. It is incomplete if \
+                  a test was not run, because it lacks a credential or would write where it may \
+                  not, or if the gateway answered no_executor, which reports the test as not \
+                  built. A test the suite cannot drive yet is listed and counted as not checked, \
+                  and is not held against the gateway."
 )]
 struct Args {
     /// The gateway's base URL for agents, and for people too unless --people-url is given

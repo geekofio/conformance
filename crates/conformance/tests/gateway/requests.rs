@@ -17,6 +17,9 @@ struct Decide {
 
 impl World {
     pub(super) fn show_request(&self, id: &str) -> Reply {
+        if let Some(reply) = self.show_act(id) {
+            return reply;
+        }
         let Some(request) = self.filed.get(id) else {
             return refused(404, "not_found");
         };
@@ -96,6 +99,9 @@ impl World {
                 return Err(refused(500, "unavailable"));
             }
             return Err(refused(403, "wrong_caller"));
+        }
+        if decision == "approve" && self.approve_act(id) {
+            return Ok((204, Value::Null));
         }
         for (status, reason) in [(401, "unauthenticated"), (404, "not_found"), (500, "")] {
             if self.has(Fault::DecideAnswers(status)) {

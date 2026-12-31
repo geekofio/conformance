@@ -322,7 +322,7 @@ fn without_credentials_only_the_published_threshold_is_read() {
         let out = text(&output.stdout);
         assert!(out.contains("not run   C1"), "{out}");
         assert!(out.contains("passed    C21"), "{out}");
-        assert!(out.contains("28 without a credential"), "{out}");
+        assert!(out.contains("34 without a credential"), "{out}");
     }
     let seen = server.seen();
     assert!(!seen.is_empty());
@@ -344,7 +344,7 @@ fn help_names_every_flag_and_the_exit_status() {
         "steward, lease-holder or role-holder",
         "[default: required]",
         "[possible values: required, core, interface, reference, all]",
-        "every selected test the suite can drive ran and passed",
+        "every selected test ran and passed",
         "test instance",
         "no_executor",
         "--list",

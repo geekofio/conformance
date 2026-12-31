@@ -1,4 +1,4 @@
-//! C22 and C23: a human approves each kind once, and the list of kinds is public.
+//! C22, C23 and C35: what a kind is, who approves it and who may read the list.
 
 use serde_json::json;
 
@@ -6,12 +6,14 @@ use super::api::{self, Agent, RESOLUTION, fresh};
 use super::held::BUDGET_MICROS;
 use super::lists::{self, Kind};
 use super::setup::{Fixture, funded, root_agent};
-use super::{decisions, held, requests};
+use super::{decisions, held};
 use crate::context::Context;
 use crate::model::Stop;
 
 /// Enough for the one subordinate a test asks for.
 const FUNDING_MICROS: u64 = 2_000_000;
+/// Enough to be an agent that spends nothing, and little of the cap.
+const IDLE_MICROS: u64 = 1_000;
 
 /// The entries of that name `listKinds` gives at each base URL.
 async fn listed_as(context: &Context<'_>, name: &str) -> Result<[Vec<Kind>; 2], Stop> {
@@ -39,9 +41,7 @@ async fn approved_kind_listed(context: &Context<'_>, fixture: &Fixture) -> Resul
         Err(context.failed("a kind nobody has approved yet is listed"))
     };
 
-    let digest = requests::show_request(context, &held.request_id).await?;
-    let response = requests::decide(context, &held.request_id, "approve", &digest).await?;
-    requests::decision_taken(context, &response, &[])?;
+    held::approve(context, &held.request_id).await?;
     held::ended(context, &fixture.instance, &held).await?;
 
     let sent: Vec<String> = serde_json::from_value(held.sent["kind"]["actions"].clone())
@@ -134,5 +134,45 @@ async fn another_list(context: &Context<'_>, fixture: &Fixture) -> Result<(), St
     judged.and(kept).and(unchanged)
 }
 
+/// `writeFinding` is not forbidden. One agent's kind lists it and the other's does not.
+async fn outside_the_kind(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
+    let agent = async |prefix: &str, actions: &[&str]| {
+        let kind = fresh(context, "kind")?;
+        let expires_at = &fixture.expires_at;
+        root_agent(context, prefix, &kind, actions, expires_at, IDLE_MICROS).await
+    };
+    let outsider = agent("outsider", &["writeTask", "readFinding"]).await?;
+    let insider = agent("insider", &["writeFinding"]).await?;
+    let write = |id: &str| {
+        json!({
+            "action": "writeFinding",
+            "resource": {"type": "Finding", "id": id},
+            "body": "written by the conformance suite",
+        })
+    };
+
+    let finding = fresh(context, "finding")?;
+    let answer = api::call(context, &outsider, &write(&finding)).await?;
+    let refused = if answer.refused_as("not_permitted") {
+        Ok(())
+    } else if answer.unjudged() {
+        Err(answer
+            .response
+            .error("the gateway did not judge the action against the kind"))
+    } else {
+        Err(answer
+            .response
+            .fail("an action the agent's kind does not list was not refused as `not_permitted`"))
+    };
+    let unwritten =
+        api::expect_unread(context, &outsider, "readFinding", "Finding", &finding).await;
+
+    let body = write(&fresh(context, "finding")?);
+    let answer = held::carried(context, &fixture.instance, &insider, &body).await?;
+    let listed = answer.expect_done("an agent whose kind lists the action was refused it");
+    refused.and(unwritten).and(listed)
+}
+
 under_a_lease!(c22, approved_kind_listed);
 under_a_lease!(c23, another_list);
+under_a_lease!(c35, outside_the_kind);

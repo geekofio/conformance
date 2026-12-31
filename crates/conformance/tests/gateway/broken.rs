@@ -45,10 +45,14 @@ pub(super) fn percent(token: &str, upper: bool) -> String {
 }
 
 pub(super) fn base64(token: &str, url_safe: bool, padded: bool) -> String {
+    base64_bytes(token.as_bytes(), url_safe, padded)
+}
+
+pub(super) fn base64_bytes(bytes: &[u8], url_safe: bool, padded: bool) -> String {
     let mut alphabet: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
     alphabet.extend(if url_safe { ['-', '_'] } else { ['+', '/'] });
     let (mut out, mut held, mut bits) = (String::new(), 0u32, 0);
-    for byte in token.bytes() {
+    for &byte in bytes {
         held = held << 8 | u32::from(byte);
         bits += 8;
         while bits >= 6 {

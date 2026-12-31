@@ -8,14 +8,14 @@ use geekofio_conformance::{
 
 use super::{Fault, Gateway, LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN};
 
-/// The tests the suite has written.
-pub const IDS: [&str; 29] = [
+/// The tests the suite can drive.
+pub const IDS: [&str; 35] = [
     "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "C13", "C14", "C15",
     "C16", "C17", "C18", "C19", "C20", "C21", "C22", "C23", "C24", "C26", "C27", "C28", "C29",
-    "C30",
+    "C30", "C31", "C32", "C33", "C34", "C35", "C38",
 ];
 
-/// The written tests that write. C21 only reads, so nothing that stands in the way of a write
+/// Those of them that write. C21 only reads, so nothing that stands in the way of a write
 /// touches it.
 pub fn writing() -> Vec<&'static str> {
     IDS.into_iter().filter(|id| *id != "C21").collect()
@@ -51,8 +51,8 @@ pub fn outcomes(report: &Report) -> Vec<(&str, Outcome)> {
     report.tests.iter().map(|t| (t.id, t.outcome)).collect()
 }
 
-/// Every written test passes but those named, which all end as `outcome`. The others are reported
-/// as unwritten, or as not run if conformance.md marks them `[stub]`.
+/// Every drivable test passes but those named, which all end as `outcome`. Those conformance.md
+/// marks `[stub]` are not run.
 pub fn assert_only(report: &Report, named: &[&str], outcome: Outcome) {
     let all: Vec<String> = (1..=40).map(|n| format!("C{n}")).collect();
     let expected: Vec<(&str, Outcome)> = all
@@ -63,10 +63,8 @@ pub fn assert_only(report: &Report, named: &[&str], outcome: Outcome) {
                 outcome
             } else if IDS.contains(&id) {
                 Outcome::Passed
-            } else if ["C25", "C36", "C37", "C39", "C40"].contains(&id) {
-                Outcome::NotRun
             } else {
-                Outcome::Unwritten
+                Outcome::NotRun
             };
             (id, ended)
         })

@@ -83,18 +83,12 @@ faults! {
     carries_out_what_it_refused_over_a_digest:
         Fault::CarriesOutAMismatchedApproval => "C16", "was to wait";
 
-    carries_out_another_agent_id:
-        Fault::CarriesOutAnother(Change::Id) => "C17", "not what was shown";
-    carries_out_under_another_parent:
-        Fault::CarriesOutAnother(Change::Parent) => "C17", "not what was shown";
     carries_out_another_kind:
         Fault::CarriesOutAnother(Change::Kind) => "C17", "not what was shown";
     carries_out_another_budget:
         Fault::CarriesOutAnother(Change::Budget) => "C17", "not what was shown";
     takes_more_than_was_shown:
         Fault::CarriesOutAnother(Change::Charge) => "C17", "did not give what was shown";
-    says_done_and_creates_nothing:
-        Fault::CarriesOutAnother(Change::Nothing) => "C17", "exists is not what was shown";
     reports_something_else_as_done:
         Fault::CarriesOutAnother(Change::Result) => "C17", "says was done";
 
@@ -119,14 +113,45 @@ faults! {
         Fault::ListsAHeldSubordinateAsActive => "C20", "nobody has approved is active";
 }
 
+/// C17 judges what was carried out. C34 then has no subordinate of its own to fund.
+#[tokio::test(flavor = "current_thread")]
+async fn a_subordinate_not_made_as_asked_fails_c17_and_leaves_c34_unjudged() {
+    for (change, reason) in [
+        (Change::Id, "not what was shown"),
+        (Change::Parent, "not what was shown"),
+        (Change::Nothing, "exists is not what was shown"),
+    ] {
+        let gateway = Gateway::start(&[Fault::CarriesOutAnother(change)]);
+        let report = run_core(&gateway, &[], None).await;
+        for (id, outcome) in outcomes(&report) {
+            let expected = match id {
+                "C17" => Outcome::Failed,
+                "C34" => Outcome::Errored,
+                id if IDS.contains(&id) => Outcome::Passed,
+                _ => Outcome::NotRun,
+            };
+            assert_eq!(outcome, expected, "{change:?} {id}: {report:#?}");
+        }
+        let c17 = report.tests.iter().find(|test| test.id == "C17").unwrap();
+        let given = c17.reason.as_deref().unwrap();
+        assert!(given.contains(reason), "{change:?}: {given}");
+    }
+}
+
 /// The tests that show a request, read a call, read an agent and ask for a subordinate.
-const SHOWS_A_REQUEST: [&str; 9] = ["C4", "C6", "C15", "C16", "C17", "C18", "C19", "C22", "C27"];
-const READS_A_CALL: [&str; 8] = ["C4", "C6", "C14", "C16", "C17", "C18", "C19", "C22"];
-const READS_AN_AGENT: [&str; 14] = [
-    "C4", "C6", "C9", "C12", "C15", "C16", "C17", "C18", "C19", "C20", "C22", "C23", "C26", "C27",
+const SHOWS_A_REQUEST: [&str; 11] = [
+    "C4", "C6", "C15", "C16", "C17", "C18", "C19", "C22", "C27", "C33", "C34",
 ];
-const ASKS_FOR_A_SUBORDINATE: [&str; 14] = [
+const READS_A_CALL: [&str; 10] = [
+    "C4", "C6", "C14", "C16", "C17", "C18", "C19", "C22", "C33", "C34",
+];
+const READS_AN_AGENT: [&str; 16] = [
+    "C4", "C6", "C9", "C12", "C15", "C16", "C17", "C18", "C19", "C20", "C22", "C23", "C26", "C27",
+    "C33", "C34",
+];
+const ASKS_FOR_A_SUBORDINATE: [&str; 16] = [
     "C4", "C6", "C12", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C22", "C23", "C26", "C27",
+    "C33", "C34",
 ];
 
 /// A 500 carries a body that would pass under its own status, and `pending` is no outcome.
@@ -155,7 +180,7 @@ async fn an_answer_the_interface_does_not_give_leaves_the_test_unjudged() {
         (Fault::ServerError(Op::ListAgents), &["C20"]),
         (
             Fault::ServerError(Op::ListKinds),
-            &["C12", "C14", "C22", "C23"],
+            &["C12", "C14", "C22", "C23", "C33"],
         ),
         (Fault::ServerError(Op::AgentDecision), &["C19"]),
         (
@@ -165,7 +190,7 @@ async fn an_answer_the_interface_does_not_give_leaves_the_test_unjudged() {
         (Fault::UnknownOutcome(Op::ReadCall), &READS_A_CALL),
         (Fault::UnknownRequestState, &SHOWS_A_REQUEST),
         (Fault::ShowsAnUnreadableTime, &["C15", "C17"]),
-        (Fault::CarriesOutAnother(Change::Status), &["C17"]),
+        (Fault::CarriesOutAnother(Change::Status), &["C17", "C34"]),
         (Fault::CarriesOutAnother(Change::Time), &["C17"]),
     ] {
         unjudged(fault, ids).await;
@@ -190,7 +215,8 @@ async fn a_call_answered_under_the_wrong_status_leaves_the_test_unjudged() {
         (
             Fault::AnswersUnder("writeTask", 201),
             &[
-                "C1", "C2", "C5", "C7", "C14", "C23", "C26", "C28", "C29", "C30",
+                "C1", "C2", "C5", "C7", "C14", "C23", "C26", "C28", "C29", "C30", "C31", "C32",
+                "C38",
             ],
         ),
         // A refusal as 501 that does not say `no_executor`.

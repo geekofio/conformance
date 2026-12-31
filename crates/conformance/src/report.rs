@@ -196,10 +196,12 @@ impl Report {
         }
     }
 
-    /// 0 only if every selected test the suite can drive ran and passed, and something was
-    /// checked in every selected list. 1 if a test failed, else 2.
+    /// 0 only if every selected test ran and passed, and something was checked in every
+    /// selected list. 1 if a test failed, else 2.
     pub fn exit_code(&self) -> u8 {
-        let unjudged = self.incomplete.total() > 0 || self.summary.values().any(|c| c.errored > 0);
+        let unjudged = self.incomplete.total() > 0
+            || self.not_drivable > 0
+            || self.summary.values().any(|c| c.errored > 0);
         if self.summary.values().any(|c| c.failed > 0) {
             1
         } else if unjudged || !self.nothing_checked.is_empty() {

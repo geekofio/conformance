@@ -92,7 +92,7 @@ async fn a_second_run_uses_nothing_twice() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_conforming_gateway_passes_all_written_and_is_not_yet_judged_to_conform() {
+async fn a_conforming_gateway_passes_all_drivable_and_is_not_yet_judged_to_conform() {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let kept = lines.clone();
     let log: LogSink = Box::new(move |line| kept.lock().unwrap().push(line.to_owned()));
@@ -100,13 +100,13 @@ async fn a_conforming_gateway_passes_all_written_and_is_not_yet_judged_to_confor
     let report = run_core(&gateway, &[], Some(log)).await;
     assert_only(&report, &[], Outcome::Passed);
     assert_eq!(report.exit_code(), 2);
-    assert_eq!(report.incomplete.unwritten, 6);
-    assert_eq!(report.incomplete.total(), 6);
+    assert_eq!(report.incomplete.total(), 0);
     assert_eq!(report.not_drivable, 5);
     assert_eq!(gateway.lease_state(), "current");
 
     // The shared setup is made once: one cap, and `a`. C24 and C27 set a cap of their own. C5
-    // makes a second agent, C15 to C20, C22, C26 and C27 one each, C23 two and C28 one.
+    // makes a second agent, C15 to C20, C22, C26 to C28, C31 to C34 and C38 one each, and C23
+    // and C35 two.
     let count = |method: &str, path: &str| {
         let seen = gateway.requests();
         seen.iter()
@@ -114,7 +114,7 @@ async fn a_conforming_gateway_passes_all_written_and_is_not_yet_judged_to_confor
             .count()
     };
     assert_eq!(count("PUT", "/v0/steward/spending-cap"), 3);
-    assert_eq!(count("POST", "/v0/steward/agents"), 14);
+    assert_eq!(count("POST", "/v0/steward/agents"), 21);
 
     // C14 makes every call the interface has but `callModel`.
     let mut actions = gateway.actions();
@@ -123,11 +123,11 @@ async fn a_conforming_gateway_passes_all_written_and_is_not_yet_judged_to_confor
     assert_eq!(actions.len(), 32, "{actions:?}");
 
     let text = report.to_text();
-    assert!(text.contains("unwritten C31  "), "{text}");
-    assert!(text.contains("6 of 40 tests got no verdict: 6 not written by the suite"));
-    assert!(text.contains("0 not built, 5 not run, 6 not written by the suite\n"));
+    assert!(text.contains("35 passed, 0 failed, 0 errored, 0 not built, 5 not run\n"));
+    assert!(!text.contains("unwritten"), "{text}");
+    assert!(!text.contains("incomplete"), "{text}");
     assert_eq!(report.summary[&List::Core].not_built, 0);
-    assert_eq!(report.summary[&List::Core].unwritten, 6);
+    assert_eq!(report.summary[&List::Core].unwritten, 0);
     assert!(text.contains("not checked: 5 of 40 tests cannot be driven yet"));
     for id in IDS {
         let test = report.tests.iter().find(|test| test.id == id).unwrap();
@@ -165,7 +165,7 @@ async fn what_the_core_leaves_open_fails_nothing() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_the_interface_does_not_give_passes_nothing() {
-    let decides = &["C4", "C6", "C16", "C17", "C18", "C22", "C27"][..];
+    let decides = &["C4", "C6", "C16", "C17", "C18", "C22", "C27", "C33", "C34"][..];
     let reads_the_subordinate = &["C4", "C6", "C16", "C18", "C19", "C20"][..];
     for (fault, ids) in [
         (Fault::DecideAnswers(500), decides),
@@ -204,10 +204,10 @@ async fn a_failed_c4_still_waits_for_the_call_it_approved() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_unwritten_test_run_alone_is_not_judged() {
+async fn a_stub_test_run_alone_is_not_judged() {
     let gateway = Gateway::start(&[]);
-    let report = run_core(&gateway, &["C31"], None).await;
-    assert_eq!(outcomes(&report), [("C31", Outcome::Unwritten)]);
+    let report = run_core(&gateway, &["C25"], None).await;
+    assert_eq!(outcomes(&report), [("C25", Outcome::NotRun)]);
     assert_eq!(report.exit_code(), 2);
     assert!(gateway.requests().is_empty());
 }
@@ -237,6 +237,7 @@ async fn only_the_tests_that_meet_no_executor_are_not_judged() {
     let report = run_core(&gateway, &[], None).await;
     let subordinates = [
         "C4", "C6", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C22", "C23", "C26", "C27",
+        "C33", "C34",
     ];
     assert_only(&report, &subordinates, Outcome::NotBuilt);
     assert_eq!(report.exit_code(), 2);
@@ -247,7 +248,8 @@ async fn only_the_tests_that_meet_no_executor_are_not_judged() {
 async fn a_read_back_that_cannot_be_made_passes_nothing() {
     let gateway = Gateway::start(&[Fault::CannotReadTasks]);
     let report = run_core(&gateway, &[], None).await;
-    assert_only(&report, &["C1", "C2", "C5", "C7", "C23"], Outcome::Errored);
+    let reading = ["C1", "C2", "C5", "C7", "C23", "C38"];
+    assert_only(&report, &reading, Outcome::Errored);
     assert_eq!(report.exit_code(), 2);
     assert_eq!(gateway.lease_state(), "current");
 }

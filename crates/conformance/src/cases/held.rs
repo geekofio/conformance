@@ -58,13 +58,58 @@ pub(crate) async fn ended<'c>(
     instance: &Instance,
     held: &Held,
 ) -> Result<Option<api::Answer<'c>>, Stop> {
+    ended_call(context, instance, &held.asker, &held.call_id).await
+}
+
+async fn ended_call<'c>(
+    context: &'c Context<'_>,
+    instance: &Instance,
+    agent: &Agent,
+    call_id: &str,
+) -> Result<Option<api::Answer<'c>>, Stop> {
     context
         .wait(instance.settle_seconds, RESOLUTION, async || {
-            let state = api::read_call(context, &held.asker, &held.call_id).await?;
+            let state = api::read_call(context, agent, call_id).await?;
             let waiting = matches!(state.said.outcome.as_str(), "held" | "allowed");
             Ok((!waiting).then_some(state))
         })
         .await
+}
+
+/// Approves a waiting request under the digest it is shown with.
+pub(crate) async fn approve(context: &Context<'_>, request_id: &str) -> Result<(), Stop> {
+    let digest = requests::show_request(context, request_id).await?;
+    let response = requests::decide(context, request_id, "approve", &digest).await?;
+    requests::decision_taken(context, &response, &[]).map(drop)
+}
+
+/// A call that a test needs done: approved first if it is held, and read until it has ended.
+pub(crate) async fn carried<'c>(
+    context: &'c Context<'_>,
+    instance: &Instance,
+    agent: &Agent,
+    body: &Value,
+) -> Result<api::Answer<'c>, Stop> {
+    let answer = api::call(context, agent, body).await?;
+    if !matches!(answer.said.outcome.as_str(), "held" | "allowed") {
+        return Ok(answer);
+    }
+    let Some(call_id) = &answer.said.call_id else {
+        return Err(answer.response.fail("a waiting call has no `callId`"));
+    };
+    if answer.said.outcome == "held" {
+        let Some(request_id) = &answer.said.request_id else {
+            return Err(answer.response.fail("a held answer lacks its `requestId`"));
+        };
+        approve(context, request_id).await?;
+    }
+    ended_call(context, instance, agent, call_id)
+        .await?
+        .ok_or_else(|| {
+            answer
+                .response
+                .fail("the call did not end within `settleSeconds`")
+        })
 }
 
 /// The call reads `held` for `settleSeconds`, the request is still shown under its digest and no
