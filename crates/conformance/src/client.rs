@@ -1,7 +1,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ pub(crate) const MAX_BODY_CEILING: usize = 16 << 20;
 pub enum BaseUrlError {
     Invalid,
     UserInfo,
+    Path,
 }
 
 impl fmt::Display for BaseUrlError {
@@ -29,6 +30,9 @@ impl fmt::Display for BaseUrlError {
         f.write_str(match self {
             BaseUrlError::Invalid => {
                 "the base URL must be http:// or https://, a host, and at most a path"
+            }
+            BaseUrlError::Path => {
+                "the base URL's path must not hold percent-encoding or a `.` or `..` segment"
             }
             BaseUrlError::UserInfo => {
                 "the base URL must not hold a user name or password; use --credential"
@@ -73,16 +77,15 @@ impl BaseUrl {
             }
             _ => return Err(BaseUrlError::Invalid),
         };
-        let loopback = host.eq_ignore_ascii_case("localhost")
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        let scheme = if https { "https" } else { "http" };
         let path = uri.path().trim_end_matches('/');
-        // One spelling for one place, so that two base URLs differ only if they lead elsewhere.
-        let mut authority = host.to_ascii_lowercase();
+        if path.contains('%') || path.split('/').any(|part| part == "." || part == "..") {
+            return Err(BaseUrlError::Path);
+        }
+        // Base URLs are compared as text after this: scheme and host in lower case, an IP
+        // literal in its canonical form, one trailing dot and the default port dropped. Names
+        // are not resolved, so `localhost` and `127.0.0.1` differ.
+        let (mut authority, loopback) = canonical_host(host)?;
+        let scheme = if https { "https" } else { "http" };
         if let Some(port) = port.filter(|&port| port != if https { 443 } else { 80 }) {
             authority = format!("{authority}:{port}");
         }
@@ -97,6 +100,21 @@ impl BaseUrl {
     pub(crate) fn exposes_tokens(&self) -> bool {
         !self.https && !self.loopback
     }
+}
+
+/// The host in its one spelling, and whether it is this machine.
+fn canonical_host(host: &str) -> Result<(String, bool), BaseUrlError> {
+    if let Some(literal) = host.strip_prefix('[') {
+        let literal = literal.strip_suffix(']').ok_or(BaseUrlError::Invalid)?;
+        let ip: Ipv6Addr = literal.parse().map_err(|_| BaseUrlError::Invalid)?;
+        return Ok((format!("[{ip}]"), ip.is_loopback()));
+    }
+    let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if name.is_empty() {
+        return Err(BaseUrlError::Invalid);
+    }
+    let loopback = name == "localhost" || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    Ok((name, loopback))
 }
 
 /// An HTTP/1.1 client that follows no redirects and reads no proxy settings.
@@ -241,6 +259,8 @@ mod tests {
                 "HTTP://GATEWAY.invalid:080/api/",
             ),
             ("http://[::1]:8080", "http://[::1]:08080"),
+            ("http://[::1]", "http://[0:0:0:0:0:0:0:1]"),
+            ("https://gateway.invalid", "https://gateway.invalid."),
         ] {
             assert_eq!(parse(one), parse(other), "{other}");
         }
@@ -248,9 +268,30 @@ mod tests {
             ("https://gateway.invalid", "https://gateway.invalid:80"),
             ("https://gateway.invalid", "http://gateway.invalid"),
             ("https://gateway.invalid/api", "https://gateway.invalid/API"),
+            // Two names need not be one listener.
+            ("http://localhost", "http://127.0.0.1"),
         ] {
             assert_ne!(parse(one), parse(other), "{other}");
         }
+        assert!(!parse("http://[0:0::1]").exposes_tokens());
+        assert!(!parse("http://LocalHost.").exposes_tokens());
+    }
+
+    #[test]
+    fn refuses_a_path_with_a_second_spelling() {
+        for bad in [
+            "https://gateway.invalid/a/./b",
+            "https://gateway.invalid/a/../b",
+            "https://gateway.invalid/..",
+            "https://gateway.invalid/%61pi",
+        ] {
+            assert_eq!(
+                BaseUrl::parse(bad).unwrap_err(),
+                BaseUrlError::Path,
+                "{bad}"
+            );
+        }
+        assert!(BaseUrl::parse("https://gateway.invalid/v1.2/...").is_ok());
     }
 
     #[test]
