@@ -31,6 +31,7 @@ pub struct Call<'c, 'a> {
     secret_fields: Vec<String>,
     no_secrets: bool,
     must_not_hold: Vec<Secret>,
+    own_connection: bool,
 }
 
 impl<'c, 'a> Call<'c, 'a> {
@@ -52,12 +53,20 @@ impl<'c, 'a> Call<'c, 'a> {
             secret_fields: Vec::new(),
             no_secrets: false,
             must_not_hold: Vec::new(),
+            own_connection: false,
         }
     }
 
     /// Fails the test if the answer holds one of these, whatever else the answer says.
     pub(crate) fn must_not_hold(mut self, secrets: &[Secret]) -> Self {
         self.must_not_hold.extend_from_slice(secrets);
+        self
+    }
+
+    /// Sends this request on a connection opened for it, as copies meant to arrive together
+    /// are.
+    pub(crate) fn own_connection(mut self) -> Self {
+        self.own_connection = true;
         self
     }
 
@@ -162,11 +171,14 @@ impl<'c, 'a> Call<'c, 'a> {
             None => Vec::new(),
         };
 
-        match self
-            .http
-            .send(request, &self.path, body, self.body_limit)
-            .await
-        {
+        let sent = self.http.send(
+            request,
+            &self.path,
+            body,
+            self.body_limit,
+            self.own_connection,
+        );
+        match sent.await {
             Ok((status, headers, body)) => {
                 self.context
                     .log(&format!("{} {} -> {status}", line.method, line.path));

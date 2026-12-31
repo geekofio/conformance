@@ -95,7 +95,7 @@ struct State {
 pub struct StandIn {
     pub url: String,
     state: Arc<State>,
-    _server: Server,
+    server: Server,
 }
 
 impl StandIn {
@@ -116,12 +116,17 @@ impl StandIn {
         StandIn {
             url: server.url.clone(),
             state,
-            _server: server,
+            server,
         }
     }
 
     pub fn seen(&self) -> Vec<Seen> {
         self.state.seen.lock().unwrap().clone()
+    }
+
+    /// How many connections it has accepted.
+    pub fn connections(&self) -> usize {
+        self.server.accepted()
     }
 
     pub fn paths(&self) -> Vec<String> {

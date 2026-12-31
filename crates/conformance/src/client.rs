@@ -17,6 +17,8 @@ use hyper_util::rt::TokioExecutor;
 pub(crate) const MAX_BODY_BYTES: usize = 1 << 20;
 /// The most a call may set.
 pub(crate) const MAX_BODY_CEILING: usize = 16 << 20;
+/// Under the idle limit of common servers, so that a write is not sent as a gateway closes.
+const IDLE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum BaseUrlError {
@@ -134,7 +136,9 @@ fn canonical_host(host: &str) -> Result<String, BaseUrlError> {
 
 /// An HTTP/1.1 client that follows no redirects and reads no proxy settings.
 pub(crate) struct HttpClient {
-    inner: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    pooled: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    /// Opens a connection for each request.
+    unpooled: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     provider: Arc<rustls::crypto::CryptoProvider>,
     base: BaseUrl,
     timeout: Duration,
@@ -161,11 +165,15 @@ impl HttpClient {
             builder.with_tls_config(tls)
         };
         let connector = builder.https_or_http().enable_http1().build();
-        let inner = Client::builder(TokioExecutor::new())
+        let pooled = Client::builder(TokioExecutor::new())
+            .pool_idle_timeout(IDLE)
+            .build(connector.clone());
+        let unpooled = Client::builder(TokioExecutor::new())
             .pool_max_idle_per_host(0)
             .build(connector);
         Ok(HttpClient {
-            inner,
+            pooled,
+            unpooled,
             provider,
             base,
             timeout,
@@ -181,13 +189,14 @@ impl HttpClient {
     }
 
     /// Sends one request to `path` under the base URL, and reads at most `limit` bytes of the
-    /// answer. The error names no host.
+    /// answer. The error names no host. `own_connection` opens a connection for this request.
     pub(crate) async fn send(
         &self,
         request: hyper::http::request::Builder,
         path: &str,
         body: Vec<u8>,
         limit: usize,
+        own_connection: bool,
     ) -> Result<(u16, HeaderMap, Vec<u8>), String> {
         if !path.starts_with('/') {
             return Err("the test asked for a path that does not start with `/`".into());
@@ -197,7 +206,12 @@ impl HttpClient {
             .body(Full::new(Bytes::from(body)))
             .map_err(|_| "the test built a request that cannot be sent".to_owned())?;
         let exchange = async {
-            let response = self.inner.request(request).await.map_err(|e| {
+            let client = if own_connection {
+                &self.unpooled
+            } else {
+                &self.pooled
+            };
+            let response = client.request(request).await.map_err(|e| {
                 let stage = if e.is_connect() {
                     "could not connect to the gateway"
                 } else {
@@ -307,11 +321,52 @@ mod tests {
         });
         let base = BaseUrl::parse(&format!("http://LocalHost.:{port}/")).unwrap();
         let client = HttpClient::new(base, Duration::from_secs(30)).unwrap();
-        let sent = client.send(Request::builder(), "/v0/published", Vec::new(), 1024);
+        let sent = client.send(Request::builder(), "/v0/published", Vec::new(), 1024, false);
         assert_eq!(sent.await.unwrap().0, 200);
         let request = served.join().unwrap();
         let host = format!("\r\nhost: LocalHost.:{port}\r\n");
         assert!(request.contains(&host), "{request}");
+    }
+
+    /// A client of a server that answers one request on each connection and leaves it open, so
+    /// that a second request on it gets no answer.
+    fn answers_once_a_connection() -> HttpClient {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0u8; 1024]).unwrap();
+                let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+                stream.write_all(answer).unwrap();
+                open.push(stream);
+            }
+        });
+        let base = BaseUrl::parse(&url).unwrap();
+        HttpClient::new(base, Duration::from_secs(5)).unwrap()
+    }
+
+    async fn get(client: &HttpClient, own_connection: bool) -> Result<u16, String> {
+        let request = Request::builder();
+        let sent = client.send(request, "/", Vec::new(), 1024, own_connection);
+        sent.await.map(|answer| answer.0)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_connection_left_idle_is_not_used_again() {
+        let client = answers_once_a_connection();
+        assert_eq!(get(&client, false).await, Ok(200));
+        std::thread::sleep(IDLE + Duration::from_millis(200));
+        assert_eq!(get(&client, false).await, Ok(200));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_request_that_asks_for_its_own_connection_gets_one() {
+        let client = answers_once_a_connection();
+        assert_eq!(get(&client, false).await, Ok(200));
+        assert_eq!(get(&client, true).await, Ok(200));
+        assert_eq!(get(&client, true).await, Ok(200));
     }
 
     #[test]

@@ -3,6 +3,8 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
@@ -16,6 +18,7 @@ use tokio::sync::oneshot;
 
 pub struct Server {
     pub url: String,
+    accepted: Arc<AtomicUsize>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -28,6 +31,8 @@ impl Server {
     {
         let (address_tx, address_rx) = mpsc::channel::<SocketAddr>();
         let (stop, stopped) = oneshot::channel();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
         let thread = thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -41,6 +46,7 @@ impl Server {
                     () = async {
                         loop {
                             let (stream, _) = listener.accept().await.unwrap();
+                            count.fetch_add(1, Ordering::SeqCst);
                             let answer = answer.clone();
                             tokio::spawn(async move {
                                 let _ = http1::Builder::new()
@@ -55,9 +61,17 @@ impl Server {
         let address = address_rx.recv().unwrap();
         Server {
             url: format!("http://{address}"),
+            accepted,
             stop: Some(stop),
             thread: Some(thread),
         }
+    }
+}
+
+impl Server {
+    /// How many connections it has accepted.
+    pub fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::SeqCst)
     }
 }
 
