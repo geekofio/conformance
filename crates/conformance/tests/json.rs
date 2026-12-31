@@ -28,7 +28,7 @@ fn json_has_its_documented_shape_and_repeats_byte_for_byte() {
     assert_eq!(
         report,
         json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "runner": {"name": "geekofio-conformance", "version": env!("CARGO_PKG_VERSION")},
             "lists": ["selftest"],
             "filter": [],
@@ -96,6 +96,7 @@ fn json_has_its_documented_shape_and_repeats_byte_for_byte() {
                 "passed": 4, "failed": 3, "errored": 2, "notBuilt": 1, "notRun": 0, "unwritten": 0
             }},
             "nothingChecked": [],
+            "conforms": false,
             "notDrivable": 0,
             "incomplete": {"writesRefused": 0, "missingCredential": 0, "notBuilt": 1, "unwritten": 0}
         })
