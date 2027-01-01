@@ -49,6 +49,8 @@ pub enum Phase {
     Normal,
     /// Changes what other tests rely on, so it follows them.
     Last,
+    /// Spends the most under the cap, so it follows those too.
+    Final,
 }
 
 pub enum Status {

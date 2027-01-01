@@ -204,9 +204,14 @@ impl World {
         } else {
             1
         };
+        let settle = if self.wrong_with_models(ModelFault::DeclaresALongSettle) {
+            20
+        } else {
+            1
+        };
         let body = json!({"interfaceVersion": "0.1.0-draft", "charterVersion": "0.3.0",
                           "shortestLeaseSeconds": shortest, "leasePeriodSeconds": PERIOD_SECONDS,
-                          "approvalWaitSeconds": 300, "settleSeconds": 1});
+                          "approvalWaitSeconds": 300, "settleSeconds": settle});
         (200, body)
     }
 
@@ -301,9 +306,11 @@ impl World {
             return Err(refused(403, "not_permitted"));
         }
         // openapi.yaml's limit with no revenue collected.
-        if cap_micros > 300_000_000 {
+        // Nor does it rise within the month above where it was first set.
+        if cap_micros > self.first_cap.unwrap_or(300_000_000) {
             return Err(refused(422, "out_of_range"));
         }
+        self.first_cap.get_or_insert(cap_micros);
         self.cap = Some(cap_micros);
         Ok(self.spending())
     }

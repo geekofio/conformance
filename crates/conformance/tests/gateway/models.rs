@@ -31,6 +31,12 @@ pub enum ModelFault {
     RefusesAsUnavailable,
     /// The permission has no `hash` and the result no `completesHash`.
     LeavesOutTheHashes,
+    /// A call that does not fit ends `failed` with `overtaken`.
+    EndsARefusalAsOvertaken,
+    /// Conforming: one model call runs at a time, and the others wait their turn.
+    RunsOneAtATime,
+    /// Conforming: it declares that a call may take 20 seconds to end.
+    DeclaresALongSettle,
     /// Nothing is set aside while a call is in flight.
     ReservesNothing,
     LogsTheResultFirst,
@@ -99,6 +105,12 @@ impl World {
                 outbound.refused = true;
                 outbound.late = late;
                 self.outbox.push(outbound);
+            }
+            if self.wrong_with_models(ModelFault::EndsARefusalAsOvertaken) {
+                let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
+                let body = json!({"outcome": "failed", "callId": call_id,
+                                  "reason": "overtaken", "auditEntry": audit});
+                return (409, body);
             }
             if self.wrong_with_models(ModelFault::RefusesAsUnavailable) {
                 return refused(503, "unavailable");
@@ -189,8 +201,31 @@ async fn send(address: SocketAddr, body: &Value) -> Option<Value> {
     serde_json::from_slice(&body).ok()
 }
 
-/// Sends a permitted call and gives the answer to it, or `None` if it was refused.
+/// Sends a permitted call and gives the answer to it, or `None` if it was refused. Then sends
+/// any call that had waited for it.
 pub(super) async fn effect(world: Arc<Mutex<World>>, sent: Outbound) -> Option<Reply> {
+    let reply = run(&world, sent).await;
+    loop {
+        let next = {
+            let mut world = world.lock().unwrap();
+            if !world.wrong_with_models(ModelFault::RunsOneAtATime) {
+                break;
+            }
+            if world.outbox.is_empty() && !world.queued.is_empty() {
+                let act = world.queued.remove(0);
+                world.finish(act);
+            }
+            world.outbox.pop()
+        };
+        let Some(next) = next else {
+            break;
+        };
+        run(&world, next).await;
+    }
+    reply
+}
+
+async fn run(world: &Arc<Mutex<World>>, sent: Outbound) -> Option<Reply> {
     let (address, retries) = {
         let world = world.lock().unwrap();
         let retries = world.wrong_with_models(ModelFault::RetriesADroppedCall);

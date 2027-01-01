@@ -86,11 +86,13 @@ impl Gateway {
         let stand_in = TcpListener::bind("127.0.0.1:0").unwrap();
         let address: SocketAddr = stand_in.local_addr().unwrap();
         let world = Arc::new(Mutex::new(World::new(faults, address)));
+        let turn = Arc::new(tokio::sync::Mutex::new(()));
         let servers: Vec<Server> = sides
             .iter()
             .map(|&side| {
                 let served = world.clone();
-                Server::start(move |request| serve(request, served.clone(), side))
+                let turn = turn.clone();
+                Server::start(move |request| serve(request, served.clone(), turn.clone(), side))
             })
             .collect();
         Gateway {
@@ -111,6 +113,11 @@ impl Gateway {
     pub fn free_stand_in(&mut self) -> SocketAddr {
         let listener = self.stand_in.take().unwrap();
         listener.local_addr().unwrap()
+    }
+
+    /// The first cap set, in micros.
+    pub fn first_cap(&self) -> Option<u64> {
+        self.world.lock().unwrap().first_cap
     }
 
     /// The method and path of every request, in order.
@@ -151,6 +158,7 @@ impl Gateway {
 async fn serve(
     request: Request<Incoming>,
     world: Arc<Mutex<World>>,
+    turn: Arc<tokio::sync::Mutex<()>>,
     side: Option<Side>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let header = |name: &str| {
@@ -169,6 +177,17 @@ async fn serve(
     arrived.body = match request.into_body().collect().await {
         Ok(body) => body.to_bytes().to_vec(),
         Err(_) => Vec::new(),
+    };
+    // A model call is not judged until the one before it has ended.
+    let queues = arrived.path == "/v0/calls"
+        && String::from_utf8_lossy(&arrived.body).contains("callModel")
+        && world
+            .lock()
+            .unwrap()
+            .wrong_with_models(ModelFault::RunsOneAtATime);
+    let _turn = match queues {
+        true => Some(turn.lock().await),
+        false => None,
     };
     let ((mut status, mut body), outbound) = {
         let mut world = world.lock().unwrap();

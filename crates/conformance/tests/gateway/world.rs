@@ -92,6 +92,8 @@ pub(super) struct World {
     pub(super) keys: BTreeMap<(Option<String>, String), Kept>,
     pub(super) requests: Vec<(String, String)>,
     pub(super) cap: Option<u64>,
+    /// The first cap set, which is the level a cap may be raised back to within the month.
+    pub(super) first_cap: Option<u64>,
     pub(super) agents: BTreeMap<String, Agent>,
     pub(super) first_agent: Option<String>,
     /// Each written resource's version and text.
@@ -114,6 +116,8 @@ pub(super) struct World {
     pub(super) spent_by: BTreeMap<String, u64>,
     /// Subordinates in the order they were created.
     pub(super) subordinates: Vec<String>,
+    /// Approved calls waiting their turn.
+    pub(super) queued: Vec<Act>,
 }
 
 pub(super) fn refused(status: u16, reason: &str) -> Reply {
@@ -143,6 +147,7 @@ impl World {
             keys: BTreeMap::new(),
             requests: Vec::new(),
             cap: None,
+            first_cap: None,
             agents: BTreeMap::new(),
             first_agent: None,
             written: BTreeMap::new(),
@@ -160,6 +165,7 @@ impl World {
             reserved: 0,
             spent_by: BTreeMap::new(),
             subordinates: Vec::new(),
+            queued: Vec::new(),
         }
     }
 

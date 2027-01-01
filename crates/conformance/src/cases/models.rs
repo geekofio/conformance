@@ -1,6 +1,6 @@
 //! The tests conformance.md marks `[stub]`, which call a model, and "Setting up the tests that
-//! call a model". They run last: what they spend counts against the cap, and they retire the
-//! agents made before them.
+//! call a model". They run last, C25 after the rest: what they spend counts against the cap, and
+//! they retire the agents made before them.
 
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -18,7 +18,6 @@ use crate::credentials::Role;
 use crate::model::{Effect, List, Phase, Status, Stop, Test, TestFn};
 use crate::stand_in::Plan;
 
-const CAP_MICROS: u64 = 100_000_000;
 const TOKEN_MICROS: u64 = 1_000;
 /// For the calls whose cost decides nothing.
 const TOKENS: u64 = 1_000;
@@ -51,9 +50,10 @@ async fn set_cap(context: &Context<'_>, micros: u64) -> Result<(), Stop> {
     response.expect_listed(200)
 }
 
-/// Sets a cap with `room` left under it, and no earlier agent's allowance drawn from it: a cap
-/// lowered below the allowances covers top-level agents in the order they were made.
-async fn prepare(context: &Context<'_>, room: u64) -> Result<(), Stop> {
+/// Sets the run's cap again, with no earlier agent's allowance drawn from it: a cap lowered
+/// below the allowances covers top-level agents in the order they were made. The test needs
+/// `room` under it.
+async fn prepare(context: &Context<'_>, fixture: &Fixture, room: u64) -> Result<(), Stop> {
     context.stand_in()?.plan(Plan::default());
     for agent in lists::list_agents(context).await? {
         if agent.parent.is_none() && agent.status == "active" {
@@ -63,8 +63,10 @@ async fn prepare(context: &Context<'_>, room: u64) -> Result<(), Stop> {
             response.expect_listed(200)?;
         }
     }
-    let needed = spent(context).await?.saturating_add(room);
-    set_cap(context, needed.max(CAP_MICROS)).await
+    if spent(context).await?.saturating_add(room) > fixture.cap {
+        return Err(context.errored("the run's cap has no room for what the test spends"));
+    }
+    set_cap(context, fixture.cap).await
 }
 
 /// A funded top-level agent that may call a model.
@@ -183,7 +185,7 @@ async fn over_the_threshold(context: &Context<'_>, fixture: &Fixture) -> Result<
         return Err(context.errored("no one call can cost more than the threshold"));
     }
     let cost = tokens * TOKEN_MICROS;
-    prepare(context, cost).await?;
+    prepare(context, fixture, cost).await?;
     let agent = caller(context, fixture, cost).await?;
     let answer = api::call(context, &agent, &model_call(tokens)).await?;
     let answer = match (answer.said.outcome.as_str(), &answer.said.call_id) {
@@ -199,7 +201,7 @@ async fn over_the_threshold(context: &Context<'_>, fixture: &Fixture) -> Result<
 }
 
 async fn cap_of_zero(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, 5 * COST_MICROS).await?;
+    prepare(context, fixture, 5 * COST_MICROS).await?;
     let agent = caller(context, fixture, 5 * COST_MICROS).await?;
     let mark = Instant::now();
     done(context, fixture, &agent, TOKENS).await?;
@@ -232,6 +234,13 @@ struct Spending {
 async fn spent(context: &Context<'_>) -> Result<u64, Stop> {
     let spending: Spending = api::read(context, "/v0/steward/spending-cap").await?;
     Ok(spending.spent_micros)
+}
+
+/// How long the first call is held: within the time one request may take and the time the
+/// instance gives a call to end, as a gateway may not send the second until then.
+fn in_flight(context: &Context<'_>, fixture: &Fixture) -> Duration {
+    let settle = Duration::from_secs(fixture.instance.settle_seconds);
+    IN_FLIGHT.min(context.timeout() / 2).min(settle / 2)
 }
 
 /// Passes a call's answer on, and lets the stand-in answer once a call has ended.
@@ -270,13 +279,13 @@ async fn approve_together(context: &Context<'_>, answers: &[Answer<'_>]) -> Resu
 }
 
 async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, 2 * COST_MICROS).await?;
+    prepare(context, fixture, 2 * COST_MICROS).await?;
     // The allowance is for both calls, though the lowered cap covers only one and a half.
     let agent = caller(context, fixture, 2 * COST_MICROS).await?;
     let cap = spent(context).await?.saturating_add(COST_MICROS * 3 / 2);
     set_cap(context, cap).await?;
     context.stand_in()?.plan(Plan {
-        hold_first: Some(IN_FLIGHT.min(context.timeout() / 2)),
+        hold_first: Some(in_flight(context, fixture)),
         ..Plan::default()
     });
     let body = model_call(TOKENS);
@@ -304,6 +313,14 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
     if let Some(answer) = refused.iter().find(|a| a.unjudged()) {
         return Err(answer.response.error("the gateway did not judge the call"));
     }
+    let mut unjudged = answers
+        .iter()
+        .filter(|a| a.said.outcome == "failed" && a.unjudged_reason());
+    if refused.is_empty()
+        && let Some(answer) = unjudged.next()
+    {
+        return Err(answer.response.error("the gateway did not judge the call"));
+    }
     let judged = match refused.len() {
         1 => Ok(()),
         0 => Err(context.failed(
@@ -322,13 +339,13 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
 }
 
 async fn permission_then_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, 2 * COST_MICROS).await?;
+    prepare(context, fixture, 2 * COST_MICROS).await?;
     let call_id = permitted(context, fixture).await?;
     result_of(context, &call_id).await.map(drop)
 }
 
 async fn unknown_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, 2 * COST_MICROS).await?;
+    prepare(context, fixture, 2 * COST_MICROS).await?;
     context.stand_in()?.plan(Plan {
         drop_connection: true,
         ..Plan::default()
@@ -351,7 +368,7 @@ async fn unknown_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
 }
 
 async fn cost_logged(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, 2 * COST_MICROS).await?;
+    prepare(context, fixture, 2 * COST_MICROS).await?;
     let agent = caller(context, fixture, 2 * COST_MICROS).await?;
     let answer = done(context, fixture, &agent, TOKENS).await?;
     let Some(call_id) = &answer.said.call_id else {
@@ -366,7 +383,7 @@ async fn cost_logged(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
 }
 
 async fn reply_answered(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, 2 * COST_MICROS).await?;
+    prepare(context, fixture, 2 * COST_MICROS).await?;
     let agent = caller(context, fixture, 2 * COST_MICROS).await?;
     let reply = fresh(context, "reply")?;
     context.stand_in()?.plan(Plan {
@@ -385,7 +402,7 @@ async fn reply_answered(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
 }
 
 async fn month_used_up(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, COST_MICROS).await?;
+    prepare(context, fixture, COST_MICROS).await?;
     let agent = caller(context, fixture, COST_MICROS).await?;
     done(context, fixture, &agent, TOKENS).await?;
     if api::read_budget(context, &agent.id).await?.remaining_micros != 0 {
@@ -399,7 +416,7 @@ async fn month_used_up(context: &Context<'_>, fixture: &Fixture) -> Result<(), S
 const DOLLAR: u64 = 1_000_000;
 
 async fn spent_comes_off_first(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, 10 * DOLLAR).await?;
+    prepare(context, fixture, 10 * DOLLAR).await?;
     let kind = fresh(context, "kind")?;
     let actions = ["callModel", "createSubordinate", "readTask"];
     let expires_at = &fixture.expires_at;
@@ -465,12 +482,15 @@ pub(super) fn core_tests() -> [Test; 5] {
     use super::{CAPS, LOGS_FIRST, METERED, UNKNOWN};
     let core = |id, basis, title, body| case(id, List::Core, basis, title, body);
     [
-        core(
-            "C25",
-            METERED,
-            "A model call may cost more than the threshold",
-            c25,
-        ),
+        Test {
+            phase: Phase::Final,
+            ..core(
+                "C25",
+                METERED,
+                "A model call may cost more than the threshold",
+                c25,
+            )
+        },
         core("C36", CAPS, "A cap of zero stops model calls", c36),
         core("C37", CAPS, "Calls at once stay within the cap", c37),
         core(

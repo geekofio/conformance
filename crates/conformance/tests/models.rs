@@ -5,6 +5,8 @@ mod common;
 #[macro_use]
 mod gateway;
 
+use std::time::Duration;
+
 use gateway::harness::{config, outcomes};
 use gateway::{Fault, Gateway, ModelFault};
 use geekofio_conformance::{List, Outcome, Registry, Report, run};
@@ -66,36 +68,76 @@ async fn reserves_nothing_for_the_calls_it_holds() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_refusal_that_judged_nothing_is_not_judged() {
     let ids = ["C36", "C37", "R29"];
-    let gateway = Gateway::start(&[Fault::Model(ModelFault::RefusesAsUnavailable)]);
-    let report = report(&gateway, &ids, true).await;
-    let errored = ids.map(|id| (id, Outcome::Errored));
-    assert_eq!(outcomes(&report), errored, "{report:#?}");
-}
-
-/// C25 spends more than the threshold, and the later tests still find room under the cap.
-#[tokio::test(flavor = "current_thread")]
-async fn a_high_threshold_leaves_room_for_the_other_tests() {
-    for threshold in ["95000000", "150000000"] {
-        let gateway = Gateway::start(&[Fault::ThresholdIs(threshold)]);
-        let report = report(&gateway, &IDS, true).await;
-        let passed = IDS.map(|id| (id, Outcome::Passed));
-        assert_eq!(outcomes(&report), passed, "{threshold}: {report:#?}");
+    for fault in [
+        ModelFault::RefusesAsUnavailable,
+        ModelFault::EndsARefusalAsOvertaken,
+    ] {
+        let gateway = Gateway::start(&[Fault::Model(fault)]);
+        let report = report(&gateway, &ids, true).await;
+        let errored = ids.map(|id| (id, Outcome::Errored));
+        assert_eq!(outcomes(&report), errored, "{fault:?}: {report:#?}");
     }
 }
 
+/// The test gateway refuses a cap above the first one set, as within one month.
 #[tokio::test(flavor = "current_thread")]
-async fn a_threshold_no_cap_can_cover_leaves_c25_alone_unjudged() {
-    let gateway = Gateway::start(&[Fault::ThresholdIs("400000000")]);
-    let report = report(&gateway, &IDS, true).await;
-    let expected = IDS.map(|id| {
-        let ended = if id == "C25" {
-            Outcome::Errored
-        } else {
-            Outcome::Passed
-        };
-        (id, ended)
-    });
-    assert_eq!(outcomes(&report), expected, "{report:#?}");
+async fn the_first_cap_of_a_run_has_room_for_all_of_it() {
+    for (threshold, first_cap, c25) in [
+        ("25000000", 100_000_000, Outcome::Passed),
+        ("95000000", 115_001_000, Outcome::Passed),
+        ("150000000", 170_001_000, Outcome::Passed),
+        ("400000000", 100_000_000, Outcome::Errored),
+    ] {
+        let gateway = Gateway::start(&[Fault::ThresholdIs(threshold)]);
+        let report = report(&gateway, &IDS, true).await;
+        let expected = IDS.map(|id| {
+            let ended = if id == "C25" { c25 } else { Outcome::Passed };
+            (id, ended)
+        });
+        assert_eq!(outcomes(&report), expected, "{threshold}: {report:#?}");
+        assert_eq!(gateway.first_cap(), Some(first_cap), "{threshold}");
+    }
+}
+
+/// With every other test of the three lists, which set caps of their own.
+#[tokio::test(flavor = "current_thread")]
+async fn a_whole_run_with_a_high_threshold_passes() {
+    let gateway = Gateway::start(&[Fault::ThresholdIs("150000000")]);
+    let report = report(&gateway, &[], true).await;
+    let judged_against: Vec<_> = outcomes(&report)
+        .into_iter()
+        .filter(|(_, outcome)| matches!(outcome, Outcome::Failed | Outcome::Errored))
+        .collect();
+    assert_eq!(judged_against, [], "{report:#?}");
+}
+
+/// A run of C37 alone against a gateway that runs one model call at a time.
+async fn c37_one_at_a_time(faults: &[Fault], timeout: Duration) {
+    let gateway = Gateway::start(faults);
+    let mut config = config(&gateway, &["C37"], None);
+    config.timeout = timeout;
+    let report = run(&Registry::standard().unwrap(), &config).await.unwrap();
+    assert_eq!(outcomes(&report), [("C37", Outcome::Passed)], "{report:#?}");
+}
+
+/// The second call is not sent while the first is held, and a call is given 1 second to end.
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_call_is_not_held_past_the_time_to_settle() {
+    let faults = [
+        Fault::Holds("callModel"),
+        Fault::Model(ModelFault::RunsOneAtATime),
+    ];
+    c37_one_at_a_time(&faults, Duration::from_secs(30)).await;
+}
+
+/// The second call is not answered while the first is held.
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_call_is_not_held_past_the_time_a_request_may_take() {
+    let faults = [
+        Fault::Model(ModelFault::RunsOneAtATime),
+        Fault::Model(ModelFault::DeclaresALongSettle),
+    ];
+    c37_one_at_a_time(&faults, Duration::from_secs(2)).await;
 }
 
 /// `id` fails against the fault, and `reason` says which check caught it.
