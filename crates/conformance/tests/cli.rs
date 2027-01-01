@@ -256,7 +256,7 @@ fn usage_errors_exit_2_without_contacting_anything() {
         ),
         (
             &[url, "--model-stand-in", TOKEN],
-            "--model-stand-in must be an IP address and a port",
+            "--model-stand-in must be a host and a port",
         ),
         (
             &[url, "--selftest", "--model-stand-in", "127.0.0.1:0"],
@@ -350,6 +350,15 @@ fn without_credentials_only_the_published_threshold_is_read() {
 }
 
 #[test]
+fn the_stand_in_may_be_named_by_its_host() {
+    let server = StandIn::start();
+    let output = run(&[&server.url, "--model-stand-in", "localhost:0"]);
+    let err = text(&output.stderr);
+    assert!(!err.contains("--model-stand-in"), "{err}");
+    assert!(text(&output.stdout).contains("passed    C21"), "{err}");
+}
+
+#[test]
 fn help_names_every_flag_and_the_exit_status() {
     let output = run(&["--help"]);
     assert_eq!(code(&output), 0);
@@ -358,7 +367,7 @@ fn help_names_every_flag_and_the_exit_status() {
         "<BASE_URL>",
         "--credential <NAME=VARIABLE>",
         "--people-url <URL>",
-        "--model-stand-in <ADDRESS>",
+        "--model-stand-in <HOST:PORT>",
         "steward, lease-holder or role-holder",
         "[default: required]",
         "[possible values: required, core, interface, reference, all]",
