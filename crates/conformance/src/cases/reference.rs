@@ -1,9 +1,19 @@
 //! The reference tests the suite does not have. Each is reported as unwritten, so that a run of
-//! the reference list cannot pass for the whole list.
+//! the reference list cannot pass for the whole list, but for those conformance.md lists as ones
+//! the suite cannot drive yet.
 
 use crate::model::{Effect, List, Phase, Status, Test};
 
 const BASIS: &str = "The reference list of conformance.md.";
+
+const UNDRIVEN: [(&str, &str); 2] = [
+    (
+        "R10",
+        "`changes[].field` has no vocabulary, so the suite cannot write a change that ends future \
+         work",
+    ),
+    ("R34", "no operation hands over to the bodies"),
+];
 
 /// Each section's tests but R29 and R42.
 #[rustfmt::skip]
@@ -32,7 +42,10 @@ pub(super) fn unwritten() -> impl Iterator<Item = Test> {
             effect: Effect::ReadOnly,
             phase: Phase::Normal,
             needs: &[],
-            status: Status::Unwritten,
+            status: match UNDRIVEN.iter().find(|(name, _)| *name == id) {
+                Some((_, why)) => Status::NotDrivable(why),
+                None => Status::Unwritten,
+            },
         })
     })
 }
