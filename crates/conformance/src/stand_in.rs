@@ -179,6 +179,10 @@ mod tests {
     async fn send(address: std::net::SocketAddr) -> String {
         let sent = tokio::task::spawn_blocking(move || {
             let mut stream = TcpStream::connect(address).unwrap();
+            // A listener that is bound and not served takes the connection and never answers.
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             let body = r#"{"model":"stand-in","maxTokens":9}"#;
             write!(
                 stream,

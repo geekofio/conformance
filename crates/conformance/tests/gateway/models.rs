@@ -45,6 +45,9 @@ pub enum ModelFault {
     HoldsWhatDoesNotFit,
     /// A call it sends ends `failed` with `effect_failed` though the stand-in answered.
     EndsEveryCallAsEffectFailed,
+    /// A call that ends after another of the same agent's ends `failed` with `effect_failed`,
+    /// and costs nothing.
+    EndsTheSecondAsEffectFailed,
     /// Conforming: an agent's first model call that fits waits for a person.
     HoldsTheFirstCall,
     /// Conforming: one model call runs at a time, and the others wait their turn.
@@ -220,6 +223,16 @@ impl World {
             (502, body)
         } else {
             reply
+        };
+        let second = self.wrong_with_models(ModelFault::EndsTheSecondAsEffectFailed)
+            && self.spent_by.contains_key(&sent.caller);
+        let (charged, reply) = if second {
+            let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
+            let body = json!({"outcome": "failed", "callId": sent.call_id,
+                              "reason": "effect_failed", "auditEntry": audit});
+            (0, (502, body))
+        } else {
+            (charged, reply)
         };
         self.spent += charged;
         *self.spent_by.entry(sent.caller.clone()).or_default() += charged;

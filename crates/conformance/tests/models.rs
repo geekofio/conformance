@@ -100,6 +100,24 @@ async fn a_refusal_beside_a_failed_call_leaves_c37_unjudged() {
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_done_call_beside_a_failed_one_with_neither_refused_fails_c37() {
+    let faults = [
+        Fault::Model(ModelFault::ReservesNothing),
+        Fault::Model(ModelFault::EndsTheSecondAsEffectFailed),
+        LONG_HOLD,
+    ];
+    failed(&faults, "C37", "neither was refused").await;
+}
+
+/// conformance.md gives no way to see which of two calls sent at once was judged first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_gateway_that_holds_only_the_losing_call_passes_c37() {
+    let gateway = Gateway::start(&[Fault::Model(ModelFault::HoldsWhatDoesNotFit)]);
+    let report = report(&gateway, &["C37"], true).await;
+    assert_eq!(outcomes(&report), [("C37", Outcome::Passed)], "{report:#?}");
+}
+
 /// A gateway with 3 seconds to settle, which sends after it has refused, most of that later.
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_is_looked_for_until_the_time_to_settle_has_passed() {

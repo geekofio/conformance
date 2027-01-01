@@ -15,10 +15,10 @@ use geekofio_conformance::{
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
 /// It has the 40 core tests, the 19 interface tests and 2 of the 47 reference tests. It cannot
-/// drive I8 with one base URL, or C25 where the threshold is 300 dollars or more. A whole run
-/// also cannot judge C25 where the threshold is within about 8 dollars under that, because the
-/// other model tests' spend leaves it no room. It says a gateway conforms only when an unfiltered
-/// run of the core and interface lists passes every other test of theirs that it can drive.
+/// drive I8 with one base URL, or C25 where the threshold is 300 dollars or more. It says a
+/// gateway conforms only when an unfiltered run of the core and interface lists passes every
+/// other test of theirs. It cannot say so where the threshold is within about 5.5 dollars under
+/// 300, or 7.5 with the reference list, because the other model tests leave C25 no room.
 #[derive(Parser)]
 #[command(
     version,
