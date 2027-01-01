@@ -12,9 +12,9 @@ use geekofio_conformance::Outcome;
 
 faults! {
     publishes_no_threshold:
-        Fault::NoThreshold => "C21", "no number for the threshold";
+        Fault::NoThreshold => "C21" "C25", "no number for the threshold";
     publishes_the_threshold_as_text:
-        Fault::ThresholdIs("\"25000000\"") => "C21", "no number for the threshold";
+        Fault::ThresholdIs("\"25000000\"") => "C21" "C25", "no number for the threshold";
     publishes_no_cap: Fault::NoCapPublished => "C24", "no number for it";
     publishes_another_cap: Fault::PublishesAnotherCap => "C24", "not the cap that was set";
 
@@ -38,7 +38,7 @@ faults! {
     logs_no_held_call:
         Fault::LogsNoCall("needs_approval") => "C26", "no entry naming its resource";
     logs_no_agent: Fault::EntryLacks(Lack::Agent) => "C26", "does not name the agent";
-    logs_another_action: Fault::EntryLacks(Lack::Action) => "C26", "does not name the action";
+    logs_another_action: Fault::EntryLacks(Lack::Action) => "C26" "C39" "C40", "does not name the action";
     logs_another_resource_type:
         Fault::EntryLacks(Lack::ResourceType) => "C26", "no entry naming its resource";
     logs_another_outcome: Fault::EntryLacks(Lack::Outcome) => "C26", "what became of it";
@@ -121,7 +121,7 @@ async fn a_write_with_no_entry_fails_c26_and_leaves_c31_and_c32_unjudged() {
 async fn published_reads_that_take_a_token_fail_what_reads_them() {
     let gateway = Gateway::start(&[Fault::PublishedNeedsATokenWithACap]);
     let report = run_core(&gateway, &[], None).await;
-    let reading = ["C12", "C14", "C21", "C22", "C23", "C24", "C33"];
+    let reading = ["C12", "C14", "C21", "C22", "C23", "C24", "C25", "C33"];
     assert_only(&report, &reading, Outcome::Failed);
 }
 
@@ -185,7 +185,7 @@ async fn a_stop_that_stops_nothing_fails_c27_for_that() {
 }
 
 /// Every test that reads the log whole.
-const READS_THE_LOG: [&str; 6] = ["C26", "C27", "C28", "C29", "C31", "C32"];
+const READS_THE_LOG: [&str; 8] = ["C26", "C27", "C28", "C29", "C31", "C32", "C39", "C40"];
 
 /// Every test that calls `writeFinding`.
 const WRITES_A_FINDING: [&str; 7] = ["C14", "C26", "C28", "C31", "C32", "C35", "C38"];
@@ -195,16 +195,19 @@ async fn an_answer_the_interface_does_not_give_leaves_the_test_unjudged() {
     for (fault, ids) in [
         (
             Fault::ServerError(Op::Published),
-            &["C14", "C21", "C24"][..],
+            &["C14", "C21", "C24", "C25"][..],
         ),
-        (Fault::ThresholdIs("1.5"), &["C21"]),
-        (Fault::ThresholdIs("-1"), &["C21"]),
+        (Fault::ThresholdIs("1.5"), &["C21", "C25"]),
+        (Fault::ThresholdIs("-1"), &["C21", "C25"]),
         (Fault::ServerError(Op::AuditEntries), &READS_THE_LOG),
         (Fault::LogsAnUnknownDecision, &READS_THE_LOG),
         (Fault::ServerError(Op::AuditHead), &["C30"]),
         (Fault::ServerError(Op::Verify), &["C30"]),
         (Fault::CallsAMismatchAConflict, &["C30"]),
-        (Fault::ServerError(Op::Retirement), &["C27"]),
+        (
+            Fault::ServerError(Op::Retirement),
+            &["C25", "C27", "C36", "C37", "C39", "C40"],
+        ),
         (
             Fault::ServerError(Op::Call("writeFinding")),
             &WRITES_A_FINDING,
@@ -266,7 +269,7 @@ async fn each_of_them_passes_run_alone() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_whole_list_has_thirty_five_and_five_stubs() {
+async fn the_whole_list_passes_with_two_base_urls() {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let kept = lines.clone();
     let log = Box::new(move |line: &str| kept.lock().unwrap().push(line.to_owned()));
@@ -274,7 +277,7 @@ async fn the_whole_list_has_thirty_five_and_five_stubs() {
     let report = run_core(&gateway, &[], Some(log)).await;
     assert_only(&report, &[], Outcome::Passed);
     assert_eq!(report.incomplete.total(), 0);
-    assert_eq!(report.not_drivable, 5);
+    assert_eq!(report.not_drivable, 0);
     assert_eq!(report.exit_code(), 0);
     // `verifyAuditLog` is asked twice, by C30.
     let verified = gateway

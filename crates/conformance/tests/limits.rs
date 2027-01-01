@@ -37,6 +37,7 @@ fn config(url: &str, credentials: &[&str]) -> Config {
         timeout: Duration::from_secs(30),
         credentials: Credentials::from_specs(&specs, |name| Some(format!("{TOKEN}-{name}")))
             .unwrap(),
+        model_stand_in: None,
         log: None,
     }
 }

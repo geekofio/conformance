@@ -1,4 +1,4 @@
-//! The core and interface lists of conformance.md. Each core `basis` is the sentence of the core
+//! The three lists of conformance.md. Two tests of the reference list are written. Each core `basis` is the sentence of the core
 //! as quoted there, and each interface `basis` is the test's own sentence.
 
 /// A test that runs `body` under a current lease and leaves it current.
@@ -29,12 +29,13 @@ mod kinds;
 mod lease;
 mod lists;
 mod logged;
+mod models;
 mod published;
+mod reference;
 mod requests;
 mod setup;
 mod statuses;
 mod stop;
-mod stubs;
 mod threshold;
 mod time;
 mod tokens;
@@ -69,6 +70,11 @@ const SUBSET: &str = "What an agent gives its subordinates comes out of its own 
     subordinate's permissions are always a subset of its parent's.";
 const KIND: &str = "A kind of agent is a name and the list of actions an agent of that kind may \
     take.";
+const CAPS: &str = "Every instance caps what its agents can spend in a period.";
+const LOGS_FIRST: &str = "For these the gateway logs its permission before it acts and the result \
+    after.";
+const UNKNOWN: &str = "It never repeats an effect whose result it does not know, and it records \
+    that the result is unknown.";
 const ONE_STEP: &str = "The gateway itself carries out what it permits, so permitting and doing \
     are one step.";
 
@@ -90,10 +96,14 @@ fn case(id: &'static str, basis: &'static str, title: &'static str, body: TestFn
 
 pub(crate) fn tests() -> Vec<Test> {
     let mut tests = implemented();
-    tests.extend(stubs::tests());
+    tests.extend(models::core_tests());
     // Reports list them in the specification's order.
     tests.sort_by_key(|test| test.id[1..].parse::<u32>().ok());
     tests.extend(interface::tests());
+    let mut reference: Vec<Test> = reference::unwritten().collect();
+    reference.extend(models::reference_tests());
+    reference.sort_by_key(|test| test.id[1..].parse::<u32>().ok());
+    tests.extend(reference);
     tests
 }
 

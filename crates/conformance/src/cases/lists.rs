@@ -71,6 +71,7 @@ pub(crate) async fn attempt_listed(
 pub(crate) struct Listed {
     pub(crate) id: String,
     pub(crate) status: String,
+    pub(crate) parent: Option<String>,
 }
 
 /// Every agent `listAgents` gives.

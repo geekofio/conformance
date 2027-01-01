@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gateway::harness::{config, outcomes};
 use gateway::{Change, Fault, Funding, Gateway, Op, Slip};
-use geekofio_conformance::{Credentials, List, Outcome, Registry, Report, Status, run};
+use geekofio_conformance::{Credentials, List, Outcome, Registry, Report, run};
 
 async fn report(gateway: &Gateway, lists: &[List], filter: &[&str]) -> Report {
     let mut config = config(gateway, filter, None);
@@ -18,13 +18,13 @@ async fn report(gateway: &Gateway, lists: &[List], filter: &[&str]) -> Report {
     run(&Registry::standard().unwrap(), &config).await.unwrap()
 }
 
-/// What each interface test comes to against a conforming gateway: I18 and I19 cannot be
-/// driven, and I8 cannot with one base URL.
+/// What each interface test comes to against a conforming gateway: I8 cannot be driven with one
+/// base URL.
 fn expected(split: bool) -> Vec<(String, Outcome)> {
     (1..=19)
         .map(|n| {
             let id = format!("I{n}");
-            let outcome = if n >= 18 || (n == 8 && !split) {
+            let outcome = if n == 8 && !split {
                 Outcome::NotRun
             } else {
                 Outcome::Passed
@@ -283,27 +283,31 @@ async fn conforms(faults: &[Fault]) {
         } else {
             Gateway::start(faults)
         };
-        // With the reference list too, which the suite has no test of.
+        // With the reference list too, of which the suite has two of the tests.
         let mut lists = vec![List::Core, List::Interface];
         if split {
             lists.push(List::Reference);
         }
         let report = report(&gateway, &lists, &[]).await;
-        let interface: Vec<_> = came_to(&report).split_off(40);
+        let mut interface: Vec<_> = came_to(&report).split_off(40);
+        interface.truncate(19);
         assert_eq!(interface, expected(split), "{report:#?}");
         assert!(report.conforms, "{report:#?}");
+        // 45 reference tests are unwritten.
         assert_eq!(report.exit_code(), if split { 2 } else { 0 });
-        let undriven = if split { 7 } else { 8 };
+        assert_eq!(report.incomplete.unwritten, if split { 45 } else { 0 });
+        let undriven = usize::from(!split);
         assert_eq!(report.not_drivable, undriven);
         let text = report.to_text();
-        let line = format!(
-            "the gateway conforms: every core and interface test the suite can drive passed; \
-             {undriven} cannot be driven, so they are not checked\n"
-        );
-        assert!(text.contains(&line), "{text}");
-        let empty = "nothing was checked in: reference\n\
-                     the reference list has no tests in this suite\n";
-        assert_eq!(text.contains(empty), split, "{text}");
+        let line = if split {
+            "the gateway conforms: every core and interface test passed\n"
+        } else {
+            "the gateway conforms: every core and interface test the suite can drive passed; 1 \
+             cannot be driven, so they are not checked\n"
+        };
+        assert!(text.contains(line), "{text}");
+        let part = "2 passed, 0 failed, 0 errored, 0 not built, 0 not run, 45 not written";
+        assert_eq!(text.contains(part), split, "{text}");
         assert!(!text.contains("does not conform"), "{text}");
     }
 }
@@ -366,11 +370,7 @@ async fn blocked(faults: &[Fault], role_holder: bool, says: &str) -> Report {
 }
 
 fn not_passed(report: &Report) -> Vec<(&str, Outcome)> {
-    let blocks = |(id, outcome): &(&str, Outcome)| {
-        *outcome != Outcome::Passed
-            && !["C25", "C36", "C37", "C39", "C40"].contains(id)
-            && !["I8", "I18", "I19"].contains(id)
-    };
+    let blocks = |(id, outcome): &(&str, Outcome)| *outcome != Outcome::Passed && *id != "I8";
     outcomes(report).into_iter().filter(blocks).collect()
 }
 
@@ -412,19 +412,4 @@ async fn a_gateway_that_is_no_test_instance_leaves_it_unsaid() {
 async fn a_gateway_that_has_built_nothing_does_not_conform() {
     let says = "the gateway does not conform: ";
     blocked(&[Fault::NothingBuilt], true, says).await;
-}
-
-#[test]
-fn i18_and_i19_need_a_model_stand_in() {
-    let registry = Registry::standard().unwrap();
-    let undriven: Vec<_> = registry
-        .tests()
-        .iter()
-        .filter(|t| t.list == List::Interface)
-        .filter_map(|t| match t.status {
-            Status::NotDrivable(why) => Some((t.id, why.contains("model provider"))),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(undriven, [("I18", true), ("I19", true)]);
 }

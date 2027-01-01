@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::future::poll_fn;
+use std::net::TcpListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::task::Poll;
 use std::time::Duration;
@@ -10,12 +11,16 @@ use crate::client::{BaseUrl, HttpClient};
 use crate::context::{Context, Record};
 use crate::credentials::{Credentials, Role, Secret};
 use crate::guard;
-use crate::model::{Effect, List, Registry, RequestLine, Status, Stop, StopKind, Test, TestFn};
+use crate::model::{
+    Effect, List, Phase, Registry, RequestLine, Status, Stop, StopKind, Test, TestFn,
+};
 use crate::redact::Redactor;
 use crate::report::{Gap, Outcome, Report, TestResult};
+use crate::stand_in::StandIn;
 
 const REASON_CHARS: usize = 500;
 const ONE_URL: &str = "needs an agents' base URL and a people's base URL that differ";
+const NO_STAND_IN: &str = "no address for the model stand-in was given";
 
 /// Takes one log line at a time, already redacted.
 pub type LogSink = Box<dyn Fn(&str)>;
@@ -30,6 +35,9 @@ pub struct Config {
     pub filter: Vec<String>,
     pub timeout: Duration,
     pub credentials: Credentials,
+    /// Bound where the test instance sends its model calls, and served during the run. A test
+    /// that calls a model is not run without it.
+    pub model_stand_in: Option<TcpListener>,
     /// None logs nothing.
     pub log: Option<LogSink>,
 }
@@ -42,6 +50,7 @@ pub enum RunError {
     UnknownTest,
     CleartextCredentials,
     Client(String),
+    StandIn(String),
 }
 
 impl fmt::Display for RunError {
@@ -56,7 +65,7 @@ impl fmt::Display for RunError {
             RunError::CleartextCredentials => f.write_str(
                 "credentials are not sent over plain http except to this machine; use https",
             ),
-            RunError::Client(reason) => f.write_str(reason),
+            RunError::Client(reason) | RunError::StandIn(reason) => f.write_str(reason),
         }
     }
 }
@@ -157,6 +166,7 @@ struct Run<'a> {
     setup: RefCell<Option<Result<Fixture, Stop>>>,
     issued: RefCell<Vec<Secret>>,
     written: RefCell<Vec<String>>,
+    stand_in: Option<StandIn>,
 }
 
 impl Run<'_> {
@@ -174,6 +184,7 @@ impl Run<'_> {
             setup: &self.setup,
             issued: &self.issued,
             written: &self.written,
+            stand_in: self.stand_in.as_ref(),
         }
     }
 
@@ -199,7 +210,7 @@ impl Run<'_> {
             Status::TwoUrls(_) if self.config.agents.same_place(&self.config.people) => {
                 return Verdict::not_run(Gap::NotDrivable, ONE_URL.to_owned());
             }
-            Status::TwoUrls(body) => body,
+            Status::TwoUrls(body) | Status::NeedsStandIn(body) => body,
             Status::Unwritten => return Verdict::unwritten(),
         };
         let missing: Vec<String> = test
@@ -211,6 +222,9 @@ impl Run<'_> {
         if !missing.is_empty() {
             let reason = format!("no credential for {}", missing.join(" and "));
             return Verdict::not_run(Gap::MissingCredential, reason);
+        }
+        if matches!(test.status, Status::NeedsStandIn(_)) && self.stand_in.is_none() {
+            return Verdict::not_run(Gap::MissingStandIn, NO_STAND_IN.to_owned());
         }
         if test.effect == Effect::Writes {
             if guard.is_none() {
@@ -225,7 +239,7 @@ impl Run<'_> {
 }
 
 /// Runs the selected tests one at a time, by phase and then registry order: they share the
-/// gateway's state.
+/// gateway's state. The report keeps registry order, but for those that go first.
 ///
 /// A test that panics is reported as errored. The caller's panic hook still sees the message,
 /// unredacted, so a program that prints reports installs one that does not print it.
@@ -243,17 +257,30 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
     if !config.filter.iter().all(known) {
         return Err(RunError::UnknownTest);
     }
-    let mut selected: Vec<&Test> = in_lists
+    let mut selected: Vec<(usize, &Test)> = in_lists
         .into_iter()
         .filter(|test| config.filter.is_empty() || config.filter.iter().any(|id| id == test.id))
+        .enumerate()
         .collect();
     if selected.is_empty() {
         return Err(RunError::NoTests);
     }
-    selected.sort_by_key(|test| test.phase);
+    selected.sort_by_key(|(_, test)| test.phase);
 
     let client =
         |base: &BaseUrl| HttpClient::new(base.clone(), config.timeout).map_err(RunError::Client);
+    let calls_a_model = selected
+        .iter()
+        .any(|(_, test)| matches!(test.status, Status::NeedsStandIn(_)));
+    let stand_in = config
+        .model_stand_in
+        .as_ref()
+        .filter(|_| calls_a_model)
+        .map(StandIn::start)
+        .transpose()
+        .map_err(|e| {
+            RunError::StandIn(format!("could not serve the model stand-in: {}", e.kind()))
+        })?;
     let shared = Run {
         agents: client(&config.agents)?,
         people: client(&config.people)?,
@@ -262,6 +289,7 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
         setup: RefCell::default(),
         issued: RefCell::default(),
         written: RefCell::default(),
+        stand_in,
     };
     for secret in config.credentials.secrets() {
         shared.redactor.add(secret.expose());
@@ -269,10 +297,11 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
 
     let mut guard = None;
     let mut results = Vec::with_capacity(selected.len());
-    for test in selected {
+    for (at, test) in selected {
         let verdict = shared.verdict(test, &mut guard).await;
         let clean = |text: &str| shared.redactor.clean(text, REASON_CHARS);
-        results.push(TestResult {
+        let place = (test.phase != Phase::Untouched, at);
+        let result = TestResult {
             id: test.id,
             list: test.list,
             title: test.title,
@@ -284,8 +313,11 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
                 r
             }),
             gap: verdict.gap,
-        });
+        };
+        results.push((place, result));
     }
+    results.sort_by_key(|(place, _)| *place);
+    let results = results.into_iter().map(|(_, result)| result).collect();
     Ok(Report::new(
         config.lists.clone(),
         config.filter.clone(),

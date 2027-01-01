@@ -47,6 +47,10 @@ pub enum Phase {
     /// Needs the gateway as it was started, before any test has changed it.
     Untouched,
     Normal,
+    /// Changes what other tests rely on, so it follows them.
+    Last,
+    /// Spends the most under the cap, so it follows those too.
+    Final,
 }
 
 pub enum Status {
@@ -54,6 +58,8 @@ pub enum Status {
     NotDrivable(&'static str),
     /// Cannot be driven unless the agents' base URL and the people's differ.
     TwoUrls(TestFn),
+    /// Cannot be driven without an address for the model stand-in.
+    NeedsStandIn(TestFn),
     /// The suite has no code for it. It is reported as unwritten, and the run is incomplete.
     Unwritten,
 }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::broken::base64_bytes;
 use super::world::{World, done, refused};
-use super::{Encoding, Fault, Funding, Misread, Overdraft, Print, Reply, Variant};
+use super::{Encoding, Fault, Funding, Misread, ModelFault, Overdraft, Print, Reply, Variant};
 
 /// A call that waits, for a person or for a moment to pass.
 pub(super) struct Act {
@@ -201,6 +201,7 @@ impl World {
             "readTask" | "readFinding" => self.read(call_id, action, call),
             "fundSubordinate" => self.fund_subordinate(caller, call_id, call),
             "createSubordinate" => self.create(caller, call_id, call),
+            "callModel" => self.call_model(caller, call_id, call),
             // Retiring an agent that no test makes.
             _ => refused(404, "not_found"),
         }
@@ -239,7 +240,7 @@ impl World {
         self.perform(caller, call_id, action, call)
     }
 
-    fn finish(&mut self, act: Act) {
+    pub(super) fn finish(&mut self, act: Act) {
         let (_, state) = self.perform(&act.caller, &act.call_id, act.action, &act.call);
         self.record_call(&act.caller, &act.call_id, &act.call, &state);
         self.calls.insert(act.call_id, (act.caller, state));
@@ -272,7 +273,12 @@ impl World {
         let act = self.held_acts.remove(request_id);
         let approved = act.is_some();
         if let Some(act) = act {
-            self.finish(act);
+            let busy = self.reserved > 0;
+            if busy && self.wrong_with_models(ModelFault::RunsOneAtATime) {
+                self.queued.push(act);
+            } else {
+                self.finish(act);
+            }
         }
         approved
     }

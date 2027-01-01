@@ -2,7 +2,7 @@
 //!
 //! ```json
 //! {
-//!   "schemaVersion": 4,
+//!   "schemaVersion": 5,
 //!   "runner": {"name": "geekofio-conformance", "version": "0.1.0"},
 //!   "lists": ["core", "interface"],
 //!   "filter": [],
@@ -18,7 +18,8 @@
 //!   "nothingChecked": ["core"],
 //!   "conforms": false,
 //!   "notDrivable": 0,
-//!   "incomplete": {"writesRefused": 0, "missingCredential": 0, "notBuilt": 0, "unwritten": 0}
+//!   "incomplete": {"writesRefused": 0, "missingCredential": 0, "missingStandIn": 0,
+//!                  "notBuilt": 0, "unwritten": 0}
 //! }
 //! ```
 //!
@@ -32,7 +33,7 @@
 //!
 //! Version 2 adds the `interface` list, the `notBuilt` outcome and count, `notDrivable` and
 //! `incomplete`. Version 3 adds the `unwritten` outcome and counts, for tests the suite does not
-//! have. `notBuilt` is only ever the gateway's. Version 4 adds `conforms`.
+//! have. `notBuilt` is only ever the gateway's. Version 4 adds `conforms`. Version 5 adds `missingStandIn`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -41,7 +42,7 @@ use serde::Serialize;
 
 use crate::model::{List, RequestLine};
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +75,7 @@ pub struct TestResult {
 pub(crate) enum Gap {
     WritesRefused,
     MissingCredential,
+    MissingStandIn,
     /// From the registry alone: nothing a gateway answers may excuse a test.
     NotDrivable,
 }
@@ -86,13 +88,15 @@ pub(crate) enum Gap {
 pub struct Incomplete {
     pub writes_refused: usize,
     pub missing_credential: usize,
+    pub missing_stand_in: usize,
     pub not_built: usize,
     pub unwritten: usize,
 }
 
 impl Incomplete {
     pub fn total(&self) -> usize {
-        self.writes_refused + self.missing_credential + self.not_built + self.unwritten
+        let skipped = self.writes_refused + self.missing_credential + self.missing_stand_in;
+        skipped + self.not_built + self.unwritten
     }
 
     /// Each count that is not zero, in words.
@@ -100,6 +104,7 @@ impl Incomplete {
         let parts = [
             (self.writes_refused, "may not write to this gateway"),
             (self.missing_credential, "without a credential"),
+            (self.missing_stand_in, "without a model stand-in"),
             (self.not_built, "not built by the gateway"),
             (self.unwritten, "not written by the suite"),
         ];
@@ -193,6 +198,7 @@ impl Report {
             match test.gap {
                 Some(Gap::WritesRefused) => incomplete.writes_refused += 1,
                 Some(Gap::MissingCredential) => incomplete.missing_credential += 1,
+                Some(Gap::MissingStandIn) => incomplete.missing_stand_in += 1,
                 Some(Gap::NotDrivable) => not_drivable += 1,
                 None => {}
             }
@@ -336,10 +342,6 @@ impl Report {
             let names: Vec<&str> = self.nothing_checked.iter().map(|l| l.name()).collect();
             let _ = writeln!(out, "nothing was checked in: {}", names.join(", "));
         }
-        let no_reference = self.tests.iter().all(|test| test.list != List::Reference);
-        if self.lists.contains(&List::Reference) && no_reference {
-            out.push_str("the reference list has no tests in this suite\n");
-        }
         if self.not_drivable > 0 {
             let _ = writeln!(
                 out,
@@ -353,12 +355,17 @@ impl Report {
                 .tests
                 .iter()
                 .filter(|test| required(test) && undriven(test));
-            let _ = writeln!(
-                out,
-                "the gateway conforms: every core and interface test the suite can drive passed; \
-                 {} cannot be driven, so they are not checked",
-                undriven.count()
-            );
+            let _ = match undriven.count() {
+                0 => writeln!(
+                    out,
+                    "the gateway conforms: every core and interface test passed"
+                ),
+                count => writeln!(
+                    out,
+                    "the gateway conforms: every core and interface test the suite can drive \
+                     passed; {count} cannot be driven, so they are not checked"
+                ),
+            };
         } else {
             if let Some(undriven) = self.undriven_after_passing_core() {
                 let _ = writeln!(

@@ -181,13 +181,7 @@ async fn marker_is_in_no_output(form: TextAs, filter: &[&str]) {
     let gateway = Gateway::start(&[Fault::EchoesTheMarker(form)]);
     let report = run_core(&gateway, filter, Some(log)).await;
     for (id, outcome) in outcomes(&report) {
-        let stub = ["C25", "C36", "C37", "C39", "C40"].contains(&id);
-        let expected = if stub {
-            Outcome::NotRun
-        } else {
-            Outcome::Passed
-        };
-        assert_eq!(outcome, expected, "{id}: {report:#?}");
+        assert_eq!(outcome, Outcome::Passed, "{id}: {report:#?}");
     }
 
     let lines = lines.lock().unwrap().join("\n");

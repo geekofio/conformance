@@ -37,6 +37,7 @@ async fn run_within(timeout: Duration, tests: Vec<Test>, server: &StandIn) -> Re
         filter: Vec::new(),
         timeout,
         credentials: Credentials::default(),
+        model_stand_in: None,
         log: None,
     };
     report(tests, &config).await
@@ -225,7 +226,10 @@ async fn an_incomplete_run_says_how_many_and_why_and_a_failure_still_exits_1() {
     assert_eq!(json["notDrivable"], 1);
     assert_eq!(
         json["incomplete"],
-        json!({"writesRefused": 1, "missingCredential": 1, "notBuilt": 0, "unwritten": 0})
+        json!({
+            "writesRefused": 1, "missingCredential": 1, "missingStandIn": 0, "notBuilt": 0,
+            "unwritten": 0
+        })
     );
 
     let mut failing = tests();
@@ -296,6 +300,7 @@ async fn the_two_counts_of_an_unfinished_run_say_what_each_counts() {
         filter: Vec::new(),
         timeout: Duration::from_secs(30),
         credentials: Credentials::default(),
+        model_stand_in: None,
         log: None,
     };
     let report = report(tests, &config).await;

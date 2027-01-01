@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::broken::{base64, percent};
 use super::world::{World, refused};
-use super::{Arrived, Fault, Lack, Reply, Slip, Tamper, TextAs};
+use super::{Arrived, Fault, Lack, ModelFault, Reply, Slip, Tamper, TextAs};
 
 const PAGE: usize = 7;
 
@@ -132,6 +132,58 @@ impl World {
         self.append(entry);
     }
 
+    /// The result of a model call, naming the permission for it.
+    pub(super) fn record_result(
+        &mut self,
+        caller: &str,
+        call_id: &str,
+        resource: &Value,
+        charged: u64,
+        answer: &Value,
+    ) {
+        let permission = self
+            .log
+            .iter()
+            .rposition(|entry| entry["callId"] == call_id && entry["decision"] == "allow");
+        let Some(at) = permission else {
+            return;
+        };
+        let allow = self.log[at].clone();
+        let mut entry = json!({
+            "callId": call_id, "chain": self.chain(caller), "action": "callModel",
+            "resource": resource, "decision": answer["outcome"],
+            "context": {"completesSequence": allow["sequence"], "completesHash": allow["hash"]},
+        });
+        if answer["outcome"] == "done" {
+            entry["context"]["chargedMicros"] = json!(charged);
+        } else {
+            entry["reason"] = answer["reason"].clone();
+        }
+        if self.wrong_with_models(ModelFault::LogsTheResultFirst) && at + 1 == self.log.len() {
+            self.result_first(entry);
+        } else {
+            self.append(entry);
+        }
+    }
+
+    /// Writes the result before the permission, naming the sequence and hash the permission
+    /// then has. A hash cannot cover an entry that holds that hash, so the chain breaks here.
+    fn result_first(&mut self, mut result: Value) {
+        let mut allow = self.log.pop().unwrap_or_default();
+        let previous = self.last_hash();
+        let first = self.log.len() + 1;
+        allow["sequence"] = json!(first + 1);
+        allow["hash"] = json!(hash_of(&allow));
+        result["context"]["completesSequence"] = allow["sequence"].clone();
+        result["context"]["completesHash"] = allow["hash"].clone();
+        result["sequence"] = json!(first);
+        result["previousHash"] = json!(previous);
+        result["time"] = json!(self.now(Duration::ZERO));
+        result["hash"] = json!(hash_of(&result));
+        self.log.push(result);
+        self.log.push(allow);
+    }
+
     pub(super) fn record_act(&mut self, act: &str, resource_type: &str, id: &str) {
         let left_out = |fault: &Fault| matches!(fault, Fault::LogsNoAct(name) if *name == act);
         if self.faults.iter().any(left_out) {
@@ -163,6 +215,16 @@ impl World {
     fn listed(&self) -> Vec<Value> {
         let mut listed = self.log.clone();
         let at = listed.len() % 10;
+        if self.wrong_with_models(ModelFault::LeavesOutTheHashes) {
+            for entry in &mut listed {
+                if entry["action"] == "callModel" && entry["decision"] == "allow" {
+                    entry.as_object_mut().unwrap().remove("hash");
+                }
+                if let Some(context) = entry["context"].as_object_mut() {
+                    context.remove("completesHash");
+                }
+            }
+        }
         for fault in &self.faults {
             match fault {
                 Fault::Tampers(Tamper::Changes) if !listed.is_empty() => {

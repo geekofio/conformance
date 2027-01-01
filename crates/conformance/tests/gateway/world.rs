@@ -1,11 +1,13 @@
 //! What the gateway holds, and the rules that are not one operation's.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::keys::Kept;
+use super::models::Outbound;
 use super::records::Act;
 use super::{Arrived, Change, Draws, Fault, Reply, Side, Slip};
 
@@ -90,6 +92,8 @@ pub(super) struct World {
     pub(super) keys: BTreeMap<(Option<String>, String), Kept>,
     pub(super) requests: Vec<(String, String)>,
     pub(super) cap: Option<u64>,
+    /// The first cap set, which is the level a cap may be raised back to within the month.
+    pub(super) first_cap: Option<u64>,
     pub(super) agents: BTreeMap<String, Agent>,
     pub(super) first_agent: Option<String>,
     /// Each written resource's version and text.
@@ -104,6 +108,18 @@ pub(super) struct World {
     pub(super) calls: BTreeMap<String, (String, Value)>,
     pub(super) filed: BTreeMap<String, Request>,
     pub(super) attempts: Vec<Value>,
+    pub(super) stand_in: SocketAddr,
+    pub(super) outbox: Vec<Outbound>,
+    /// What model calls have cost this month, and the most those in flight may.
+    pub(super) spent: u64,
+    pub(super) reserved: u64,
+    pub(super) spent_by: BTreeMap<String, u64>,
+    /// Subordinates in the order they were created.
+    pub(super) subordinates: Vec<String>,
+    /// Approved calls waiting their turn.
+    pub(super) queued: Vec<Act>,
+    /// Whether a refused model call has ended `overtaken`.
+    pub(super) overtook: bool,
 }
 
 pub(super) fn refused(status: u16, reason: &str) -> Reply {
@@ -118,7 +134,7 @@ pub(super) fn done(call_id: &str, action: &str, result: Value) -> Reply {
 }
 
 impl World {
-    pub(super) fn new(faults: &[Fault]) -> Self {
+    pub(super) fn new(faults: &[Fault], stand_in: SocketAddr) -> Self {
         World {
             faults: faults.to_vec(),
             started: Instant::now(),
@@ -133,6 +149,7 @@ impl World {
             keys: BTreeMap::new(),
             requests: Vec::new(),
             cap: None,
+            first_cap: None,
             agents: BTreeMap::new(),
             first_agent: None,
             written: BTreeMap::new(),
@@ -144,6 +161,14 @@ impl World {
             calls: BTreeMap::new(),
             filed: BTreeMap::new(),
             attempts: Vec::new(),
+            stand_in,
+            outbox: Vec::new(),
+            spent: 0,
+            reserved: 0,
+            spent_by: BTreeMap::new(),
+            subordinates: Vec::new(),
+            queued: Vec::new(),
+            overtook: false,
         }
     }
 
@@ -328,6 +353,7 @@ impl World {
         };
         let (_, done) = done(&call_id, "createSubordinate", result);
         if change != Some(Change::Nothing) {
+            self.subordinates.push(subordinate.clone());
             self.agents.insert(subordinate, agent);
         }
         if let Some(parent) = self.agents.get_mut(&parent) {

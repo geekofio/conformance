@@ -4,7 +4,7 @@ use hyper::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::api::{Said, person, segment};
+use super::api::{Said, person, person_copy, segment};
 use crate::call::{Response, object};
 use crate::context::Context;
 use crate::credentials::{Role, Secret};
@@ -61,6 +61,19 @@ pub(crate) async fn decide<'c>(
     let body = json!({"decision": decision, "digest": digest});
     let role = Role::LeaseHolder;
     person(context, role, Method::POST, &path, Some(&body)).await
+}
+
+/// An approval by the lease holder, as one of several decisions in flight together.
+pub(crate) async fn approve_copy<'c>(
+    context: &'c Context<'_>,
+    request_id: &str,
+    digest: &str,
+) -> Result<Response<'c>, Stop> {
+    let path = decision_path(request_id);
+    let body = json!({"decision": "approve", "digest": digest});
+    let key = context.idempotency_key()?;
+    let role = Role::LeaseHolder;
+    person_copy(context, role, Method::POST, &path, Some(&body), Some(&key)).await
 }
 
 /// The same request made with any token, at the people's base URL.

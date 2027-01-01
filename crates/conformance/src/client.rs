@@ -184,6 +184,11 @@ impl HttpClient {
         self.provider.secure_random.fill(bytes).is_ok()
     }
 
+    /// How long one request may take.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     pub(crate) fn exposes_tokens(&self) -> bool {
         self.base.exposes_tokens()
     }

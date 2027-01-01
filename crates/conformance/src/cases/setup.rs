@@ -12,6 +12,11 @@ use crate::model::{Stop, StopKind};
 use crate::search;
 
 const CAP_MICROS: u64 = 100_000_000;
+/// openapi.yaml's limit on the cap while no revenue has been collected.
+const LIMIT_MICROS: u64 = 300_000_000;
+/// More than the model tests other than C25 spend, and more than they spend and set aside.
+const OTHERS_SPEND_MICROS: u64 = 10_000_000;
+const OTHERS_ROOM_MICROS: u64 = 20_000_000;
 const FUNDING_MICROS: u64 = 10_000_000;
 /// The most openapi.yaml lets a test instance declare.
 const MAX_SHORTEST_LEASE_SECONDS: u64 = 5;
@@ -31,6 +36,9 @@ pub(crate) struct Fixture {
     pub(crate) a: Agent,
     /// For every agent and subordinate of the run, on the gateway's clock.
     pub(crate) expires_at: String,
+    /// The run's first cap. No test raises the cap above it, as within one month a cap may only
+    /// be raised back to where it was.
+    pub(crate) cap: u64,
 }
 
 /// The shared setup, made by the first test that asks. If it fails, every test that asks meets
@@ -78,7 +86,7 @@ async fn steps(context: &Context<'_>) -> Result<Fixture, Stop> {
              instance may",
         ));
     }
-    api::set_cap(context, CAP_MICROS).await?;
+    let cap = first_cap(context).await?;
 
     let expires_at = next_year(context, &api::read_lease(context).await?.now)?;
     let a = top_level(context, "a", &expires_at).await?;
@@ -86,7 +94,33 @@ async fn steps(context: &Context<'_>) -> Result<Fixture, Stop> {
         instance: std::rc::Rc::new(instance),
         a,
         expires_at,
+        cap,
     })
+}
+
+/// Sets and gives the run's first cap: the 100 dollars of the setup, or more if C25's one call,
+/// which costs more than the threshold, would leave the other model tests no room under that.
+async fn first_cap(context: &Context<'_>) -> Result<u64, Stop> {
+    let read = context.agents().get("/v0/published").no_secrets();
+    let response = read.send().await?;
+    // C21 judges what is published, so what cannot be read here is only left out.
+    let published: Value = serde_json::from_slice(response.body()).unwrap_or_default();
+    let threshold = published["approvalThresholdMicros"].as_f64();
+    let threshold = threshold.map_or(0, |micros| micros as u64);
+    // C25's call is one token over the threshold.
+    let cost = threshold.saturating_add(1_000);
+    let wanted = cost.saturating_add(OTHERS_ROOM_MICROS).min(LIMIT_MICROS);
+    if wanted > CAP_MICROS && cost <= LIMIT_MICROS - OTHERS_SPEND_MICROS {
+        let body = json!({"capMicros": wanted});
+        let path = "/v0/steward/spending-cap";
+        let role = Role::LeaseHolder;
+        let response = person(context, role, Method::PUT, path, Some(&body)).await?;
+        if response.status == 200 {
+            return Ok(wanted);
+        }
+    }
+    api::set_cap(context, CAP_MICROS).await?;
+    Ok(CAP_MICROS)
 }
 
 /// A moment about a year past the gateway's `now`, on the first of a month so that it exists.

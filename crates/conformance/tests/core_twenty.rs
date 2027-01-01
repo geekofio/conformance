@@ -177,7 +177,10 @@ async fn an_answer_the_interface_does_not_give_leaves_the_test_unjudged() {
         (Fault::ServerError(Op::ReadCall), &READS_A_CALL),
         (Fault::ServerError(Op::ShowRequest), &SHOWS_A_REQUEST),
         (Fault::ServerError(Op::ReadAgent), &READS_AN_AGENT),
-        (Fault::ServerError(Op::ListAgents), &["C20"]),
+        (
+            Fault::ServerError(Op::ListAgents),
+            &["C20", "C25", "C36", "C37", "C39", "C40"],
+        ),
         (
             Fault::ServerError(Op::ListKinds),
             &["C12", "C14", "C22", "C23", "C33"],

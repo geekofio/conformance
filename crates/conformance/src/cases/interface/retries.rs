@@ -1,14 +1,12 @@
 //! I1 to I4: a request sent again under its key.
 
 use std::collections::BTreeSet;
-use std::future::{Future, poll_fn};
-use std::task::Poll;
 
 use hyper::Method;
 use serde_json::{Value, json};
 
 use super::operations::{expect_refused, reason_of};
-use crate::cases::api::{self, Agent, Answer, Budget, COULD_NOT_JUDGE, fresh};
+use crate::cases::api::{self, Agent, Answer, Budget, COULD_NOT_JUDGE, fresh, together};
 use crate::cases::setup::{Fixture, funded};
 use crate::cases::{held, requests, written};
 use crate::context::Context;
@@ -118,28 +116,6 @@ async fn another_request(context: &Context<'_>, fixture: &Fixture) -> Result<(),
     let kept = expect_text(context, &writer, &task, "the first text", otherwise).await;
     let unwritten = api::expect_unwritten(context, &writer, &other).await;
     judged.and(kept).and(unwritten)
-}
-
-/// Polls every future until all have ended, so that their requests are in flight together.
-async fn together<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
-    let mut futures: Vec<_> = futures.into_iter().map(Box::pin).collect();
-    let mut ended: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
-    poll_fn(|cx| {
-        for (future, output) in futures.iter_mut().zip(&mut ended) {
-            if output.is_none()
-                && let Poll::Ready(value) = future.as_mut().poll(cx)
-            {
-                *output = Some(value);
-            }
-        }
-        if ended.iter().all(Option::is_some) {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
-    ended.into_iter().flatten().collect()
 }
 
 const CONFLICT: &str = "a copy of a request was answered `idempotency_conflict`, which is for a \

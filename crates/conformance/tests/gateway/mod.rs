@@ -12,6 +12,7 @@ pub mod harness;
 mod keys;
 mod lists;
 mod log;
+mod models;
 mod people;
 mod records;
 mod requests;
@@ -19,6 +20,7 @@ mod slips;
 mod world;
 
 use std::convert::Infallible;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,6 +34,7 @@ pub use faults::{
     Change, Draws, Encoding, Fault, Form, Funding, Lack, Leak, Misread, Op, Overdraft, Part, Place,
     Print, Tamper, TextAs, Variant,
 };
+pub use models::ModelFault;
 pub use slips::Slip;
 use world::World;
 
@@ -64,6 +67,8 @@ pub struct Gateway {
     /// The same as `url` unless the gateway was started with two.
     pub people_url: String,
     world: Arc<Mutex<World>>,
+    /// Bound for the suite to serve, and where this gateway sends its model calls.
+    stand_in: Option<TcpListener>,
     servers: Vec<Server>,
 }
 
@@ -78,20 +83,41 @@ impl Gateway {
     }
 
     fn listen(faults: &[Fault], sides: &[Option<Side>]) -> Self {
-        let world = Arc::new(Mutex::new(World::new(faults)));
+        let stand_in = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address: SocketAddr = stand_in.local_addr().unwrap();
+        let world = Arc::new(Mutex::new(World::new(faults, address)));
+        let turn = Arc::new(tokio::sync::Mutex::new(()));
         let servers: Vec<Server> = sides
             .iter()
             .map(|&side| {
                 let served = world.clone();
-                Server::start(move |request| serve(request, served.clone(), side))
+                let turn = turn.clone();
+                Server::start(move |request| serve(request, served.clone(), turn.clone(), side))
             })
             .collect();
         Gateway {
             url: servers[0].url.clone(),
             people_url: servers[servers.len() - 1].url.clone(),
             world,
+            stand_in: Some(stand_in),
             servers,
         }
+    }
+
+    /// The listener a run serves its model stand-in on.
+    pub fn stand_in(&self) -> TcpListener {
+        self.stand_in.as_ref().unwrap().try_clone().unwrap()
+    }
+
+    /// Closes that listener and gives its address, for a run of the program to bind.
+    pub fn free_stand_in(&mut self) -> SocketAddr {
+        let listener = self.stand_in.take().unwrap();
+        listener.local_addr().unwrap()
+    }
+
+    /// The first cap set, in micros.
+    pub fn first_cap(&self) -> Option<u64> {
+        self.world.lock().unwrap().first_cap
     }
 
     /// The method and path of every request, in order.
@@ -132,6 +158,7 @@ impl Gateway {
 async fn serve(
     request: Request<Incoming>,
     world: Arc<Mutex<World>>,
+    turn: Arc<tokio::sync::Mutex<()>>,
     side: Option<Side>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let header = |name: &str| {
@@ -151,9 +178,36 @@ async fn serve(
         Ok(body) => body.to_bytes().to_vec(),
         Err(_) => Vec::new(),
     };
+    // A model call is not judged until the one before it has ended.
+    let queues = arrived.path == "/v0/calls"
+        && String::from_utf8_lossy(&arrived.body).contains("callModel")
+        && world
+            .lock()
+            .unwrap()
+            .wrong_with_models(ModelFault::RunsOneAtATime);
+    let _turn = match queues {
+        true => Some(turn.lock().await),
+        false => None,
+    };
+    let ((mut status, mut body), outbound) = {
+        let mut world = world.lock().unwrap();
+        let reply = world.answer(&arrived);
+        (reply, std::mem::take(&mut world.outbox))
+    };
+    for sent in outbound {
+        // A call made by this request is answered once it has ended, and an approved one is
+        // carried out behind the approval.
+        let mine = arrived.path == "/v0/calls" && body["callId"] == sent.call_id.as_str();
+        if mine && !sent.late {
+            if let Some(reply) = models::effect(world.clone(), sent).await {
+                (status, body) = reply;
+            }
+        } else {
+            tokio::spawn(models::effect(world.clone(), sent));
+        }
+    }
     let (status, body, echoed, slow) = {
         let mut world = world.lock().unwrap();
-        let (mut status, mut body) = world.answer(&arrived);
         world.broken(&arrived, &mut status, &mut body);
         let (body, echoed) = world.leak(&arrived, &mut body);
         let slow = world.slow(&arrived);

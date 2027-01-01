@@ -3,6 +3,7 @@
 mod usage;
 
 use std::io::Write;
+use std::net::{SocketAddr, TcpListener};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,9 +14,9 @@ use geekofio_conformance::{
 
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
-/// The suite cannot drive 5 of the 40 core tests or 2 of the 19 interface tests yet, nor I8
-/// with one base URL. It says a gateway conforms only when an unfiltered run of both lists
-/// passes every other test.
+/// It has the 40 core tests, the 19 interface tests and 2 of the 47 reference tests. It cannot
+/// drive I8 with one base URL. It says a gateway conforms only when an unfiltered run of the core
+/// and interface lists passes every other test of theirs.
 #[derive(Parser)]
 #[command(
     version,
@@ -25,7 +26,7 @@ use geekofio_conformance::{
                   any failed; otherwise 2: the command was wrong, nothing was checked in a \
                   selected list, a test was errored (no connection, a timeout, an unreadable \
                   answer) or the run is incomplete. It is incomplete if a test was not run, \
-                  because it lacks a credential or would write where it may not, or if the gateway \
+                  because the suite has not written it, it lacks a credential or the model stand-in's address or it would write where it may not, or if the gateway \
                   answered no_executor, which reports the test as not built. A test the suite \
                   cannot drive yet is listed and counted as not checked, and does not change the \
                   status."
@@ -53,6 +54,13 @@ struct Args {
     )]
     credentials: Vec<String>,
 
+    /// The IP address and port to serve the model stand-in on
+    ///
+    /// It is the address the test instance was started with, such as 127.0.0.1:8100. The
+    /// stand-in speaks plain HTTP. A test that calls a model is not run without it.
+    #[arg(long, value_name = "ADDRESS", verbatim_doc_comment)]
+    model_stand_in: Option<String>,
+
     /// Which list of tests to run
     ///
     /// required is core and interface, which every gateway must pass.
@@ -63,7 +71,8 @@ struct Args {
     ///
     /// They expect the test server in this program's repository, prove nothing about a
     /// gateway and take no credential.
-    #[arg(long, verbatim_doc_comment, conflicts_with_all = ["list", "credentials"])]
+    #[arg(long, verbatim_doc_comment,
+          conflicts_with_all = ["list", "credentials", "model_stand_in"])]
     selftest: bool,
 
     /// Run only the test with this ID (repeatable); a selected list left with no test counts as
@@ -87,6 +96,15 @@ struct Args {
     /// Log each request and status to stderr, with a redacted body excerpt where a test allows it
     #[arg(long)]
     verbose: bool,
+}
+
+/// The error does not repeat what was typed, which can be a token in the wrong place.
+fn listen(text: &str) -> Result<TcpListener, String> {
+    let address: SocketAddr = text
+        .parse()
+        .map_err(|_| "--model-stand-in must be an IP address and a port".to_owned())?;
+    TcpListener::bind(address)
+        .map_err(|e| format!("could not listen for the model stand-in: {}", e.kind()))
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -148,6 +166,7 @@ fn execute(args: Args) -> Result<u8, String> {
             let _ = writeln!(std::io::stderr(), "{line}");
         }) as LogSink
     });
+    let model_stand_in = args.model_stand_in.map(|text| listen(&text)).transpose()?;
     let config = Config {
         agents,
         people,
@@ -156,6 +175,7 @@ fn execute(args: Args) -> Result<u8, String> {
         timeout: Duration::from_secs(args.timeout),
         credentials: Credentials::from_specs(&args.credentials, |name| std::env::var(name).ok())
             .map_err(|e| e.to_string())?,
+        model_stand_in,
         log,
     };
     let registry = Registry::standard().map_err(|e| e.to_string())?;
