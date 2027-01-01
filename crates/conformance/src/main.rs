@@ -2,7 +2,7 @@
 
 mod usage;
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,9 +15,10 @@ use geekofio_conformance::{
 /// Run the geekofio conformance suite against a gateway over HTTP.
 ///
 /// It has the 40 core tests, the 19 interface tests and 2 of the 47 reference tests. It cannot
-/// drive I8 with one base URL, or C25 where the threshold is 300 dollars or more. It says a
-/// gateway conforms only when an unfiltered run of the core and interface lists passes every
-/// other test of theirs.
+/// drive I8 with one base URL, or C25 where the threshold is 300 dollars or more. A whole run
+/// also cannot judge C25 where the threshold is within about 8 dollars under that, because the
+/// other model tests' spend leaves it no room. It says a gateway conforms only when an unfiltered
+/// run of the core and interface lists passes every other test of theirs that it can drive.
 #[derive(Parser)]
 #[command(
     version,
@@ -99,14 +100,25 @@ struct Args {
     verbose: bool,
 }
 
-/// The error does not repeat what was typed, which can be a token in the wrong place.
-fn listen(address: &str) -> Result<TcpListener, String> {
-    let resolved: Vec<SocketAddr> = address
-        .to_socket_addrs()
-        .map_err(|_| "--model-stand-in must be a host and a port".to_owned())?
-        .collect();
-    TcpListener::bind(resolved.as_slice())
-        .map_err(|e| format!("could not listen for the model stand-in: {}", e.kind()))
+/// Listens on every address of the host, as a gateway may pick any of them. No error repeats
+/// what was typed, which can be a token in the wrong place.
+fn listen(address: &str) -> Result<Vec<TcpListener>, String> {
+    let unusable =
+        || "--model-stand-in must be a host and a port, and the host must resolve".to_owned();
+    let mut addresses: Vec<SocketAddr> =
+        address.to_socket_addrs().map_err(|_| unusable())?.collect();
+    addresses.sort();
+    addresses.dedup();
+    if addresses.is_empty() {
+        return Err(unusable());
+    }
+    let bound: io::Result<Vec<_>> = addresses.into_iter().map(TcpListener::bind).collect();
+    bound.map_err(|e| {
+        format!(
+            "could not listen for the model stand-in on every address of the host: {}",
+            e.kind()
+        )
+    })
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -169,6 +181,7 @@ fn execute(args: Args) -> Result<u8, String> {
         }) as LogSink
     });
     let model_stand_in = args.model_stand_in.map(|text| listen(&text)).transpose()?;
+    let model_stand_in = model_stand_in.unwrap_or_default();
     let config = Config {
         agents,
         people,

@@ -42,7 +42,7 @@ async fn requests_one_after_another_share_a_connection() {
         filter: Vec::new(),
         timeout: std::time::Duration::from_secs(30),
         credentials: Credentials::default(),
-        model_stand_in: None,
+        model_stand_in: Vec::new(),
         log: None,
     };
     let report = report(vec![test], &config).await;

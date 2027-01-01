@@ -33,7 +33,7 @@ fn config(url: &str) -> Config {
         filter: Vec::new(),
         timeout: Duration::from_secs(30),
         credentials: Credentials::default(),
-        model_stand_in: None,
+        model_stand_in: Vec::new(),
         log: None,
     }
 }

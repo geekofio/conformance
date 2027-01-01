@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::net::{TcpListener, ToSocketAddrs};
 use std::process::{Command, Output};
 
 use common::{StandIn, closed_url};
@@ -356,6 +357,36 @@ fn the_stand_in_may_be_named_by_its_host() {
     let err = text(&output.stderr);
     assert!(!err.contains("--model-stand-in"), "{err}");
     assert!(text(&output.stdout).contains("passed    C21"), "{err}");
+}
+
+#[test]
+fn a_stand_in_host_that_does_not_resolve_is_named_as_that_and_not_repeated() {
+    let server = StandIn::start();
+    let address = format!("{TOKEN}.invalid:8100");
+    let output = run(&[&server.url, "--model-stand-in", &address]);
+    let err = text(&output.stderr);
+    assert_eq!(code(&output), 2, "{err}");
+    assert!(err.contains("the host must resolve"), "{err}");
+    assert!(!err.contains(TOKEN), "{err}");
+    assert!(server.seen().is_empty());
+}
+
+/// The port is taken on the last address `localhost` resolves to, which is its only one on some
+/// machines.
+#[test]
+fn the_stand_in_listens_on_every_address_of_its_host_or_not_at_all() {
+    let addresses: Vec<_> = "localhost:0".to_socket_addrs().unwrap().collect();
+    let taken = TcpListener::bind(addresses.last().unwrap()).unwrap();
+    let address = format!("localhost:{}", taken.local_addr().unwrap().port());
+    let server = StandIn::start();
+    let output = run(&[&server.url, "--model-stand-in", &address]);
+    let err = text(&output.stderr);
+    assert_eq!(code(&output), 2, "{err}");
+    assert!(
+        err.contains("could not listen for the model stand-in"),
+        "{err}"
+    );
+    assert!(server.seen().is_empty());
 }
 
 #[test]

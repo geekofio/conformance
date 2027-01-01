@@ -37,7 +37,7 @@ async fn run_within(timeout: Duration, tests: Vec<Test>, server: &StandIn) -> Re
         filter: Vec::new(),
         timeout,
         credentials: Credentials::default(),
-        model_stand_in: None,
+        model_stand_in: Vec::new(),
         log: None,
     };
     report(tests, &config).await
@@ -300,7 +300,7 @@ async fn the_two_counts_of_an_unfinished_run_say_what_each_counts() {
         filter: Vec::new(),
         timeout: Duration::from_secs(30),
         credentials: Credentials::default(),
-        model_stand_in: None,
+        model_stand_in: Vec::new(),
         log: None,
     };
     let report = report(tests, &config).await;
