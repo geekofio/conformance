@@ -41,6 +41,8 @@ pub enum ModelFault {
     LimitsTheCapToAHundred,
     /// A call that ends after another of the same agent's is charged, and says `overtaken`.
     ChargesTheOvertaken,
+    /// Once a call has ended `overtaken`, the spend cannot be read.
+    LosesTheSpendOnceOvertaken,
     /// Nothing is set aside while a call is in flight.
     ReservesNothing,
     LogsTheResultFirst,
@@ -111,6 +113,7 @@ impl World {
                 self.outbox.push(outbound);
             }
             if self.wrong_with_models(ModelFault::EndsARefusalAsOvertaken) {
+                self.overtook = true;
                 let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
                 let body = json!({"outcome": "failed", "callId": call_id,
                                   "reason": "overtaken", "auditEntry": audit});

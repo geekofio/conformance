@@ -118,6 +118,8 @@ pub(super) struct World {
     pub(super) subordinates: Vec<String>,
     /// Approved calls waiting their turn.
     pub(super) queued: Vec<Act>,
+    /// Whether a refused model call has ended `overtaken`.
+    pub(super) overtook: bool,
 }
 
 pub(super) fn refused(status: u16, reason: &str) -> Reply {
@@ -166,6 +168,7 @@ impl World {
             spent_by: BTreeMap::new(),
             subordinates: Vec::new(),
             queued: Vec::new(),
+            overtook: false,
         }
     }
 

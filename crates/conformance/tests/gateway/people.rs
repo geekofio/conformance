@@ -153,6 +153,12 @@ impl World {
                 200,
                 json!({"spentMicros": 0, "month": "2030-06-01T00:00:00Z"}),
             )),
+            ("GET", ["spending-cap"])
+                if self.overtook
+                    && self.wrong_with_models(ModelFault::LosesTheSpendOnceOvertaken) =>
+            {
+                Ok(refused(503, "unavailable"))
+            }
             ("GET", ["spending-cap"]) => Ok(self.spending()),
             ("GET", ["forbidden-attempts"]) => Ok(self.attempts_page(query)),
             ("GET", ["agents"]) => Ok(self.agents_page(query)),

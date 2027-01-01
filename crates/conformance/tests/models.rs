@@ -15,6 +15,10 @@ const IDS: [&str; 9] = [
     "C25", "C36", "C37", "C39", "C40", "I18", "I19", "R29", "R42",
 ];
 
+/// A test instance that gives a call 4 seconds to end, so that C37 holds the first for 2 and a
+/// slow second call still arrives while it is in flight.
+const LONG_HOLD: Fault = Fault::Model(ModelFault::DeclaresASettle(4));
+
 async fn report(gateway: &Gateway, filter: &[&str], stand_in: bool) -> Report {
     let mut config = config(gateway, filter, None);
     config.lists = vec![List::Core, List::Interface, List::Reference];
@@ -61,6 +65,7 @@ async fn reserves_nothing_for_the_calls_it_holds() {
     let faults = [
         Fault::Holds("callModel"),
         Fault::Model(ModelFault::ReservesNothing),
+        LONG_HOLD,
     ];
     failed(&faults, "C37", "neither was refused").await;
 }
@@ -87,6 +92,9 @@ async fn the_first_cap_of_a_run_has_room_for_all_of_it() {
         ("95000000", 115_001_000, Outcome::Passed),
         ("150000000", 170_001_000, Outcome::Passed),
         ("285000000", 300_000_000, Outcome::Passed),
+        // The last threshold that tries the limit, and the first that does not.
+        ("289999000", 300_000_000, Outcome::Passed),
+        ("290000000", 100_000_000, Outcome::Errored),
         ("400000000", 100_000_000, Outcome::Errored),
     ] {
         let gateway = Gateway::start(&[Fault::ThresholdIs(threshold)]);
@@ -127,6 +135,7 @@ async fn spend_over_the_cap_fails_though_the_other_call_was_not_judged() {
     let faults = [
         Fault::Model(ModelFault::ReservesNothing),
         Fault::Model(ModelFault::ChargesTheOvertaken),
+        LONG_HOLD,
     ];
     failed(&faults, "C37", "spend is over the cap").await;
 }
@@ -173,6 +182,26 @@ async fn the_first_call_is_not_held_past_the_time_a_request_may_take() {
     c37_one_at_a_time(&faults, Duration::from_secs(2)).await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn lets_both_of_two_calls_through() {
+    let faults = [Fault::Model(ModelFault::ReservesNothing), LONG_HOLD];
+    failed(&faults, "C37", "neither was refused").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_spend_that_cannot_be_read_beside_an_unjudged_answer_is_not_judged() {
+    let gateway = Gateway::start(&[
+        Fault::Model(ModelFault::EndsARefusalAsOvertaken),
+        Fault::Model(ModelFault::LosesTheSpendOnceOvertaken),
+    ]);
+    let report = report(&gateway, &["C37"], true).await;
+    assert_eq!(
+        outcomes(&report),
+        [("C37", Outcome::Errored)],
+        "{report:#?}"
+    );
+}
+
 /// `id` fails against the fault, and `reason` says which check caught it.
 async fn caught(fault: ModelFault, id: &str, reason: &str) {
     failed(&[Fault::Model(fault)], id, reason).await;
@@ -208,8 +237,6 @@ wrong! {
         IgnoresACapOfZero => "C36", "was not refused";
     sends_the_call_it_refuses:
         SendsWhatItRefuses => "C36", "received a further request";
-    lets_both_of_two_calls_through:
-        ReservesNothing => "C37", "neither was refused";
     writes_the_result_before_the_permission:
         LogsTheResultFirst => "C39", "no later result";
     sends_the_call_after_refusing_it:

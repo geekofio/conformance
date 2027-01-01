@@ -236,6 +236,17 @@ async fn spent(context: &Context<'_>) -> Result<u64, Stop> {
     Ok(spending.spent_micros)
 }
 
+/// `spent`, where an answer that does not give it leaves the test unjudged and does not fail it.
+async fn spent_if_given(context: &Context<'_>) -> Result<u64, Stop> {
+    let path = "/v0/steward/spending-cap";
+    let response = person(context, Role::LeaseHolder, Method::GET, path, None).await?;
+    if response.status != 200 {
+        return Err(response.error("the spend could not be read"));
+    }
+    let spending: Spending = response.json()?;
+    Ok(spending.spent_micros)
+}
+
 /// How long the first call is held: within the time one request may take and the time the
 /// instance gives a call to end, as a gateway may not send the second until then.
 fn in_flight(context: &Context<'_>, fixture: &Fixture) -> Duration {
@@ -307,11 +318,18 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
     let answers = together(ends).await.into_iter();
     let answers = answers.collect::<Result<Vec<_>, _>>()?;
     // Recorded first, so that spend over the cap fails the test whatever the answers say.
-    let within = if spent(context).await? <= cap {
-        Ok(())
+    let read = if answers.iter().any(Answer::unjudged) {
+        spent_if_given(context).await
     } else {
-        Err(context.failed("the period's spend is over the cap"))
+        spent(context).await
     };
+    let within = read.and_then(|spent| {
+        if spent <= cap {
+            Ok(())
+        } else {
+            Err(context.failed("the period's spend is over the cap"))
+        }
+    });
     let refused: Vec<_> = answers
         .iter()
         .filter(|a| a.said.outcome == "refused")
