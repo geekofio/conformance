@@ -116,6 +116,7 @@ impl Verdict {
                 StopKind::Failed => Outcome::Failed,
                 StopKind::Errored => Outcome::Errored,
                 StopKind::NotBuilt => Outcome::NotBuilt,
+                StopKind::CannotRun => return Verdict::not_run(Gap::NotDrivable, stop.reason),
             },
             reason: Some(stop.reason),
             request: stop.request,

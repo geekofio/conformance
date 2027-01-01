@@ -54,7 +54,7 @@ impl Record {
         let cell = match stop.kind {
             StopKind::Failed => &self.failed,
             StopKind::Errored => &self.errored,
-            StopKind::NotBuilt => return stop,
+            StopKind::NotBuilt | StopKind::CannotRun => return stop,
         };
         if self.not_built.get().is_none() {
             // Only the first is kept.

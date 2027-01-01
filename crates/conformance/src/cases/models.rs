@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::api::{self, Agent, Answer, fresh, person, segment, together};
-use super::setup::{Fixture, root_agent};
+use super::setup::{self, Fixture, LIMIT_MICROS, TOKEN_MICROS, root_agent};
 use super::{audit, held, lists, published, requests};
 use crate::call::object;
 use crate::context::Context;
@@ -18,14 +18,11 @@ use crate::credentials::Role;
 use crate::model::{Effect, List, Phase, Status, Stop, Test, TestFn};
 use crate::stand_in::Plan;
 
-const TOKEN_MICROS: u64 = 1_000;
 /// For the calls whose cost decides nothing.
 const TOKENS: u64 = 1_000;
 const COST_MICROS: u64 = TOKENS * TOKEN_MICROS;
 /// The longest the first of two calls is kept in flight for the second.
 const IN_FLIGHT: Duration = Duration::from_secs(5);
-/// How long after a refusal a request for the refused call is still looked for.
-const AFTER_REFUSAL: Duration = Duration::from_secs(1);
 
 fn model_call(max_tokens: u64) -> Value {
     json!({
@@ -75,6 +72,12 @@ async fn caller(context: &Context<'_>, fixture: &Fixture, micros: u64) -> Result
     let actions = ["callModel"];
     let expires_at = &fixture.expires_at;
     root_agent(context, "caller", &kind, &actions, expires_at, micros).await
+}
+
+/// conformance.md: the stand-in receives no further request if none has arrived when
+/// `settleSeconds` have passed since the call was answered.
+async fn settled(fixture: &Fixture) {
+    tokio::time::sleep(Duration::from_secs(fixture.instance.settle_seconds)).await;
 }
 
 /// How many requests the stand-in has received since `mark`.
@@ -180,11 +183,13 @@ async fn over_the_threshold(context: &Context<'_>, fixture: &Fixture) -> Result<
     let missing = "the published numbers give no number for the threshold";
     let field = "approvalThresholdMicros";
     let threshold = published::amount(context, &context.agents(), field, missing).await?;
-    let tokens = threshold / TOKEN_MICROS + 1;
-    if u32::try_from(tokens).is_err() {
-        return Err(context.errored("no one call can cost more than the threshold"));
+    let cost = setup::over_the_threshold(threshold);
+    if cost > LIMIT_MICROS {
+        return Err(Stop::cannot_run(
+            "no model call over the threshold fits under the cap's limit of 300 dollars",
+        ));
     }
-    let cost = tokens * TOKEN_MICROS;
+    let tokens = cost / TOKEN_MICROS;
     prepare(context, fixture, cost).await?;
     let agent = caller(context, fixture, cost).await?;
     let answer = api::call(context, &agent, &model_call(tokens)).await?;
@@ -216,7 +221,7 @@ async fn cap_of_zero(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
     let answer = api::call(context, &agent, &model_call(TOKENS)).await?;
     let otherwise = "with the cap at zero, a model call was not refused";
     let refused = expect_refused(context, fixture, &agent, answer, otherwise).await;
-    tokio::time::sleep(AFTER_REFUSAL).await;
+    settled(fixture).await;
     let unsent = if received(context, mark)? == 0 {
         Ok(())
     } else {
@@ -269,6 +274,40 @@ async fn releasing<'c>(
     answer
 }
 
+/// openapi.yaml: a call that does not fit is refused and not held. Of two calls sent at once,
+/// only the log tells which was judged first, so this fails a call that was held after the other
+/// was permitted and was then refused.
+async fn not_held_when_full(
+    context: &Context<'_>,
+    made: &[(bool, Option<String>)],
+    answers: &[Answer<'_>],
+) -> Result<(), Stop> {
+    let (held, other) = match made {
+        [(true, _), (false, _)] => (0, 1),
+        [(false, _), (true, _)] => (1, 0),
+        _ => return Ok(()),
+    };
+    let refused = &answers[held];
+    if refused.said.outcome != "refused" || refused.unjudged() {
+        return Ok(());
+    }
+    let (Some(held), Some(other)) = (&made[held].1, &made[other].1) else {
+        return Ok(());
+    };
+    let first = async |call_id: &str, decision: &str| {
+        let entries = audit::entries_of(context, call_id).await?;
+        let entry = entries.iter().find(|entry| entry["decision"] == decision);
+        Ok::<_, Stop>(entry.and_then(|entry| entry["sequence"].as_u64()))
+    };
+    let waiting = first(held, "needs_approval").await?;
+    let permitted = first(other, "allow").await?;
+    match (waiting, permitted) {
+        (Some(waiting), Some(permitted)) if waiting > permitted => Err(context
+            .failed("a model call that did not fit under the cap was held before it was refused")),
+        _ => Ok(()),
+    }
+}
+
 /// Approves every held call before any is waited for, so that they are in flight together.
 async fn approve_together(context: &Context<'_>, answers: &[Answer<'_>]) -> Result<(), Stop> {
     let mut shown = Vec::new();
@@ -307,6 +346,10 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
         .collect();
     let answers = together(calls).await.into_iter();
     let answers = answers.collect::<Result<Vec<_>, _>>()?;
+    let made: Vec<_> = answers
+        .iter()
+        .map(|a| (a.said.outcome == "held", a.said.call_id.clone()))
+        .collect();
     approve_together(context, &answers).await?;
     let ends = answers
         .into_iter()
@@ -317,7 +360,7 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
         .collect();
     let answers = together(ends).await.into_iter();
     let answers = answers.collect::<Result<Vec<_>, _>>()?;
-    // Recorded first, so that spend over the cap fails the test whatever the answers say.
+    // Both are recorded first, so that either fails the test whatever the answers say.
     let read = if answers.iter().any(Answer::unjudged) {
         spent_if_given(context).await
     } else {
@@ -330,31 +373,21 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
             Err(context.failed("the period's spend is over the cap"))
         }
     });
-    let refused: Vec<_> = answers
-        .iter()
-        .filter(|a| a.said.outcome == "refused")
-        .collect();
-    if let Some(answer) = refused.iter().find(|a| a.unjudged()) {
+    let unheld = not_held_when_full(context, &made, &answers).await;
+    if let Some(answer) = answers.iter().find(|a| a.unjudged()) {
         return Err(answer.response.error("the gateway did not judge the call"));
     }
-    let mut unjudged = answers
-        .iter()
-        .filter(|a| a.said.outcome == "failed" && a.unjudged_reason());
-    if refused.is_empty()
-        && let Some(answer) = unjudged.next()
-    {
-        return Err(answer.response.error("the gateway did not judge the call"));
-    }
-    let judged = match refused.len() {
-        1 => Ok(()),
-        0 => Err(context.failed(
+    let count = |outcome| answers.iter().filter(|a| a.said.outcome == outcome).count();
+    let judged = match (count("done"), count("refused")) {
+        (1, 1) => Ok(()),
+        (_, 0) => Err(context.failed(
             "of two model calls sent at once with room under the cap for one, neither was refused",
         )),
-        _ => Err(context.errored(
-            "both of two model calls were refused, though there was room under the cap for one",
+        _ => Err(context.failed(
+            "of two model calls sent at once with room under the cap for one, both were refused",
         )),
     };
-    judged.and(within)
+    judged.and(within).and(unheld)
 }
 
 async fn permission_then_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
@@ -371,6 +404,8 @@ async fn unknown_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
     });
     let mark = Instant::now();
     let call_id = permitted(context, fixture).await?;
+    // openapi.yaml: no second request is sent.
+    settled(fixture).await;
     let once = match received(context, mark)? {
         1 => Ok(()),
         count => Err(context.failed(format!(
@@ -389,12 +424,17 @@ async fn unknown_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
 async fn cost_logged(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
     prepare(context, fixture, 2 * COST_MICROS).await?;
     let agent = caller(context, fixture, 2 * COST_MICROS).await?;
+    // Half of `maxTokens`, so that the cost is not the amount set aside.
+    context.stand_in()?.plan(Plan {
+        output_tokens: Some(TOKENS / 2),
+        ..Plan::default()
+    });
     let answer = done(context, fixture, &agent, TOKENS).await?;
     let Some(call_id) = &answer.said.call_id else {
         return Err(answer.response.fail("a model call has no `callId`"));
     };
     let result = result_of(context, call_id).await?;
-    if result["context"]["chargedMicros"] == COST_MICROS {
+    if result["context"]["chargedMicros"] == COST_MICROS / 2 {
         Ok(())
     } else {
         Err(context.failed("the result entry does not hold the exact cost of the model call"))

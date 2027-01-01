@@ -204,17 +204,21 @@ impl World {
         (200, json!({"retired": [id], "returnedMicros": returned}))
     }
 
+    pub(super) fn settle_seconds(&self) -> u64 {
+        let declared = self.faults.iter().find_map(|fault| match fault {
+            Fault::Model(ModelFault::DeclaresASettle(seconds)) => Some(*seconds),
+            _ => None,
+        });
+        declared.unwrap_or(1)
+    }
+
     fn instance(&self) -> Reply {
         let shortest = if self.has(Fault::DeclaresALongShortestLease) {
             600
         } else {
             1
         };
-        let declared = self.faults.iter().find_map(|fault| match fault {
-            Fault::Model(ModelFault::DeclaresASettle(seconds)) => Some(*seconds),
-            _ => None,
-        });
-        let settle = declared.unwrap_or(1);
+        let settle = self.settle_seconds();
         let body = json!({"interfaceVersion": "0.1.0-draft", "charterVersion": "0.3.0",
                           "shortestLeaseSeconds": shortest, "leasePeriodSeconds": PERIOD_SECONDS,
                           "approvalWaitSeconds": 300, "settleSeconds": settle});

@@ -128,6 +128,8 @@ pub(crate) enum StopKind {
     Failed,
     Errored,
     NotBuilt,
+    /// The charter says the test cannot run here and is not counted.
+    CannotRun,
 }
 
 /// Why a test did not pass. A test gets one from its context or an answer, which record it.
@@ -161,6 +163,11 @@ impl Stop {
             StopKind::NotBuilt,
             "the gateway answered `no_executor`: it has not built this",
         )
+    }
+
+    /// Only where conformance.md says so: what a gateway answers excuses no other test.
+    pub(crate) fn cannot_run(reason: impl Into<String>) -> Self {
+        Stop::new(StopKind::CannotRun, reason)
     }
 
     pub(crate) fn at(mut self, request: &RequestLine) -> Self {

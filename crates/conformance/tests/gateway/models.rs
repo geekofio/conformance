@@ -33,6 +33,18 @@ pub enum ModelFault {
     LeavesOutTheHashes,
     /// A call that does not fit ends `failed` with `overtaken`.
     EndsARefusalAsOvertaken,
+    /// The log's result gives the amount set aside as the cost.
+    LogsTheAmountSetAside,
+    /// It refuses a call unless there is room for a second like it.
+    KeepsRoomForAnotherCall,
+    /// Every call it sends is charged and ends `overtaken`.
+    EndsEveryCallAsOvertaken,
+    /// It answers that a dropped call's result is unknown, then sends it again.
+    RetriesAfterItAnswers,
+    /// A call that does not fit waits for a person, and is refused once approved.
+    HoldsWhatDoesNotFit,
+    /// Conforming: an agent's first model call that fits waits for a person.
+    HoldsTheFirstCall,
     /// Conforming: one model call runs at a time, and the others wait their turn.
     RunsOneAtATime,
     /// Conforming: the `settleSeconds` it declares.
@@ -76,6 +88,23 @@ impl World {
         self.has(Fault::Model(fault))
     }
 
+    /// Whether the most the call can cost fits both the cap and the caller's budget.
+    pub(super) fn fits(&self, caller: &str, call: &Value) -> bool {
+        let most = call["maxTokens"].as_u64().unwrap_or_default() * TOKEN_MICROS;
+        let mut needed = self.spent + self.reserved + most;
+        if self.wrong_with_models(ModelFault::KeepsRoomForAnotherCall) {
+            needed += most;
+        }
+        let within_cap = self.cap.is_some_and(|cap| needed <= cap)
+            || (self.cap == Some(0) && self.wrong_with_models(ModelFault::IgnoresACapOfZero));
+        let within_budget = self
+            .agents
+            .get(caller)
+            .is_some_and(|agent| agent.remaining >= most)
+            || self.wrong_with_models(ModelFault::SpendsPastTheBudget);
+        within_cap && within_budget
+    }
+
     /// Permits the call, setting its most aside, or refuses it.
     pub(super) fn call_model(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
         if call["resource"]["id"] != "stand-in" {
@@ -97,15 +126,18 @@ impl World {
             refused: false,
             late: false,
         };
-        let used = self.spent + self.reserved;
-        let within_cap = self.cap.is_some_and(|cap| used + most <= cap)
-            || (self.cap == Some(0) && self.wrong_with_models(ModelFault::IgnoresACapOfZero));
-        let within_budget = self
-            .agents
-            .get(caller)
-            .is_some_and(|agent| agent.remaining >= most)
-            || self.wrong_with_models(ModelFault::SpendsPastTheBudget);
-        if !(within_cap && within_budget) {
+        let fits = self.fits(caller, call);
+        let held = if fits {
+            self.wrong_with_models(ModelFault::HoldsTheFirstCall)
+                && self.held_once.insert(caller.to_owned())
+        } else {
+            self.wrong_with_models(ModelFault::HoldsWhatDoesNotFit)
+                && self.held_once.insert(call_id.to_owned())
+        };
+        if held {
+            return self.hold_model(caller, call_id, call);
+        }
+        if !fits {
             let late = self.wrong_with_models(ModelFault::SendsAfterItRefuses);
             if late || self.wrong_with_models(ModelFault::SendsWhatItRefuses) {
                 outbound.refused = true;
@@ -168,8 +200,9 @@ impl World {
                 (sent.reserved, (502, body))
             }
         };
-        let overtaken = self.wrong_with_models(ModelFault::ChargesTheOvertaken)
-            && self.spent_by.contains_key(&sent.caller);
+        let overtaken = self.wrong_with_models(ModelFault::EndsEveryCallAsOvertaken)
+            || (self.wrong_with_models(ModelFault::ChargesTheOvertaken)
+                && self.spent_by.contains_key(&sent.caller));
         let reply = if overtaken {
             let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
             let body = json!({"outcome": "failed", "callId": sent.call_id,
@@ -185,12 +218,17 @@ impl World {
         }
         self.calls
             .insert(sent.call_id.clone(), (sent.caller.clone(), reply.1.clone()));
+        let logged = if self.wrong_with_models(ModelFault::LogsTheAmountSetAside) {
+            sent.reserved
+        } else {
+            charged
+        };
         if !self.wrong_with_models(ModelFault::LogsNoResult) {
             self.record_result(
                 &sent.caller,
                 &sent.call_id,
                 &sent.resource,
-                charged,
+                logged,
                 &reply.1,
             );
         }
@@ -248,12 +286,28 @@ async fn run(world: &Arc<Mutex<World>>, sent: Outbound) -> Option<Reply> {
         let retries = world.wrong_with_models(ModelFault::RetriesADroppedCall);
         (world.stand_in, retries)
     };
+    // Half a second before the declared time to settle has passed.
+    let later = {
+        let world = world.lock().unwrap();
+        Duration::from_millis(world.settle_seconds() * 1_000 - 500)
+    };
     if sent.late {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(later).await;
     }
     let mut answer = send(address, &sent.body).await;
     if answer.is_none() && retries {
         answer = send(address, &sent.body).await;
+    }
+    let retries_late = world
+        .lock()
+        .unwrap()
+        .wrong_with_models(ModelFault::RetriesAfterItAnswers);
+    if answer.is_none() && retries_late {
+        let body = sent.body.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(later).await;
+            send(address, &body).await
+        });
     }
     let refused = sent.refused;
     (!refused).then(|| world.lock().unwrap().complete(sent, answer))

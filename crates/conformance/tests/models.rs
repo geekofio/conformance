@@ -37,13 +37,60 @@ async fn all_nine_pass_against_a_gateway_that_calls_as_the_interface_says() {
     assert_eq!(report.exit_code(), 0);
 }
 
+/// C25 approves nothing, so a gateway that holds the call it makes has not answered it `done`.
 #[tokio::test(flavor = "current_thread")]
-async fn a_gateway_may_hold_a_model_call_for_a_person() {
-    let ids = ["C37", "C39", "C40", "I18", "I19"];
+async fn a_gateway_may_hold_a_model_call_that_fits() {
     let gateway = Gateway::start(&[Fault::Holds("callModel")]);
-    let report = report(&gateway, &ids, true).await;
-    let passed = ids.map(|id| (id, Outcome::Passed));
-    assert_eq!(outcomes(&report), passed, "{report:#?}");
+    let report = report(&gateway, &IDS, true).await;
+    let expected = IDS.map(|id| {
+        let ended = if id == "C25" {
+            Outcome::Failed
+        } else {
+            Outcome::Passed
+        };
+        (id, ended)
+    });
+    assert_eq!(outcomes(&report), expected, "{report:#?}");
+}
+
+/// The first of the two calls is held while it fits, and refused once approved.
+#[tokio::test(flavor = "current_thread")]
+async fn a_call_held_before_the_other_was_permitted_may_be_refused() {
+    let gateway = Gateway::start(&[Fault::Model(ModelFault::HoldsTheFirstCall)]);
+    let report = report(&gateway, &["C37"], true).await;
+    assert_eq!(outcomes(&report), [("C37", Outcome::Passed)], "{report:#?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_call_that_does_not_fit_is_not_held() {
+    for (id, reason) in [
+        ("C36", "was not refused"),
+        ("C37", "held before it was refused"),
+        ("R29", "was not refused"),
+    ] {
+        caught(ModelFault::HoldsWhatDoesNotFit, id, reason).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_permitted_call_that_ends_overtaken_leaves_c37_unjudged() {
+    let gateway = Gateway::start(&[Fault::Model(ModelFault::EndsEveryCallAsOvertaken)]);
+    let report = report(&gateway, &["C37"], true).await;
+    assert_eq!(
+        outcomes(&report),
+        [("C37", Outcome::Errored)],
+        "{report:#?}"
+    );
+}
+
+/// A gateway with 3 seconds to settle, which sends after it has refused, most of that later.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_is_looked_for_until_the_time_to_settle_has_passed() {
+    let faults = [
+        Fault::Model(ModelFault::SendsAfterItRefuses),
+        Fault::Model(ModelFault::DeclaresASettle(3)),
+    ];
+    failed(&faults, "C36", "received a further request").await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -92,10 +139,14 @@ async fn the_first_cap_of_a_run_has_room_for_all_of_it() {
         ("95000000", 115_001_000, Outcome::Passed),
         ("150000000", 170_001_000, Outcome::Passed),
         ("285000000", 300_000_000, Outcome::Passed),
-        // The last threshold that tries the limit, and the first that does not.
         ("289999000", 300_000_000, Outcome::Passed),
-        ("290000000", 100_000_000, Outcome::Errored),
-        ("400000000", 100_000_000, Outcome::Errored),
+        ("290000000", 300_000_000, Outcome::Passed),
+        // A call fits under the limit, but not beside what the other tests spend.
+        ("295000000", 300_000_000, Outcome::Errored),
+        ("299999000", 300_000_000, Outcome::Errored),
+        // No call over the threshold fits under the limit, so C25 cannot run.
+        ("300000000", 100_000_000, Outcome::NotRun),
+        ("400000000", 100_000_000, Outcome::NotRun),
     ] {
         let gateway = Gateway::start(&[Fault::ThresholdIs(threshold)]);
         let report = report(&gateway, &IDS, true).await;
@@ -138,6 +189,33 @@ async fn spend_over_the_cap_fails_though_the_other_call_was_not_judged() {
         LONG_HOLD,
     ];
     failed(&faults, "C37", "spend is over the cap").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_gateway_conforms_though_c25_cannot_run() {
+    let gateway = Gateway::start(&[Fault::ThresholdIs("400000000")]);
+    let mut config = config(&gateway, &[], None);
+    config.lists = vec![List::Core, List::Interface];
+    let report = run(&Registry::standard().unwrap(), &config).await.unwrap();
+    assert!(report.conforms, "{report:#?}");
+    assert_eq!(report.exit_code(), 0);
+    // I8 needs two base URLs.
+    assert_eq!(report.not_drivable, 2);
+    let text = report.to_text();
+    let line = "not run   C25  A model call may cost more than the threshold: no model call over \
+                the threshold fits under the cap's limit of 300 dollars";
+    assert!(text.contains(line), "{text}");
+
+    let gateway = Gateway::start(&[Fault::ThresholdIs("400000000")]);
+    let report = report_core(&gateway).await;
+    let text = report.to_text();
+    let line = "1 core test cannot be driven, so it is not checked";
+    assert!(text.contains(line), "{text}");
+}
+
+async fn report_core(gateway: &Gateway) -> Report {
+    let config = config(gateway, &[], None);
+    run(&Registry::standard().unwrap(), &config).await.unwrap()
 }
 
 /// With every other test of the three lists, which set caps of their own.
@@ -243,6 +321,12 @@ wrong! {
         SendsAfterItRefuses => "C36", "received a further request";
     names_a_permission_by_no_hash:
         LeavesOutTheHashes => "C39", "no later result";
+    logs_the_amount_set_aside_as_the_cost:
+        LogsTheAmountSetAside => "I18", "the exact cost";
+    refuses_both_of_two_calls:
+        KeepsRoomForAnotherCall => "C37", "both were refused";
+    retries_after_it_has_answered:
+        RetriesAfterItAnswers => "C40", "received 2 requests, not one";
     writes_no_result:
         LogsNoResult => "C39", "no later result";
     retries_after_a_dropped_connection:
