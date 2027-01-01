@@ -12,10 +12,11 @@ use crate::model::{Stop, StopKind};
 use crate::search;
 
 const CAP_MICROS: u64 = 100_000_000;
+/// What openapi.yaml charges for a token of a model's reply.
+pub(crate) const TOKEN_MICROS: u64 = 1_000;
 /// openapi.yaml's limit on the cap while no revenue has been collected.
-const LIMIT_MICROS: u64 = 300_000_000;
-/// More than the model tests other than C25 spend, and more than they spend and set aside.
-const OTHERS_SPEND_MICROS: u64 = 10_000_000;
+pub(crate) const LIMIT_MICROS: u64 = 300_000_000;
+/// More than the model tests other than C25 spend and set aside between them.
 const OTHERS_ROOM_MICROS: u64 = 20_000_000;
 const FUNDING_MICROS: u64 = 10_000_000;
 /// The most openapi.yaml lets a test instance declare.
@@ -98,8 +99,13 @@ async fn steps(context: &Context<'_>) -> Result<Fixture, Stop> {
     })
 }
 
-/// Sets and gives the run's first cap: the 100 dollars of the setup, or more if C25's one call,
-/// which costs more than the threshold, would leave the other model tests no room under that.
+/// What C25's call costs: the fewest whole tokens that come to more than the threshold.
+pub(crate) fn over_the_threshold(threshold: u64) -> u64 {
+    (threshold / TOKEN_MICROS + 1).saturating_mul(TOKEN_MICROS)
+}
+
+/// Sets and gives the run's first cap: the 100 dollars of the setup, or as much more as the
+/// model tests need, up to the cap's limit.
 async fn first_cap(context: &Context<'_>) -> Result<u64, Stop> {
     let read = context.agents().get("/v0/published").no_secrets();
     let response = read.send().await?;
@@ -107,10 +113,10 @@ async fn first_cap(context: &Context<'_>) -> Result<u64, Stop> {
     let published: Value = serde_json::from_slice(response.body()).unwrap_or_default();
     let threshold = published["approvalThresholdMicros"].as_f64();
     let threshold = threshold.map_or(0, |micros| micros as u64);
-    // C25's call is one token over the threshold.
-    let cost = threshold.saturating_add(1_000);
+    let cost = over_the_threshold(threshold);
     let wanted = cost.saturating_add(OTHERS_ROOM_MICROS).min(LIMIT_MICROS);
-    if wanted > CAP_MICROS && cost <= LIMIT_MICROS - OTHERS_SPEND_MICROS {
+    // C25 does not run with a cost over the limit, and so needs no room.
+    if wanted > CAP_MICROS && cost <= LIMIT_MICROS {
         let body = json!({"capMicros": wanted});
         let path = "/v0/steward/spending-cap";
         let role = Role::LeaseHolder;

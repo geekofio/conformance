@@ -33,7 +33,7 @@ fn config(url: &str) -> Config {
         filter: Vec::new(),
         timeout: Duration::from_secs(30),
         credentials: Credentials::default(),
-        model_stand_in: None,
+        model_stand_in: Vec::new(),
         log: None,
     }
 }
@@ -310,8 +310,15 @@ fn the_shipped_cases_are_the_three_lists() {
         let tests = registry.tests().iter();
         tests.filter(|t| wanted(&t.status)).count()
     };
-    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 45);
-    assert_eq!(count(|s| matches!(s, Status::NotDrivable(_))), 0);
+    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 43);
+    // conformance.md lists R10 and R34 as ones the suite cannot drive yet.
+    let undriven: Vec<_> = registry
+        .tests()
+        .iter()
+        .filter(|t| matches!(t.status, Status::NotDrivable(_)))
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(undriven, ["R10", "R34"]);
     let stubs: Vec<_> = registry
         .tests()
         .iter()

@@ -26,8 +26,8 @@
 //! `run` is there only with --run-time. `reason` and `request` are null when there is none. The
 //! `reason` of a passed test is a note on what it did not find.
 //! `nothingChecked` names each selected list in which no test passed or failed. `notDrivable`
-//! counts the selected tests the suite cannot drive yet: they were not checked, and are not held
-//! against the gateway. `conforms` is true only if the core and interface lists were run whole
+//! counts the selected tests the suite cannot drive yet, and C25 where no call over the threshold
+//! fits under the cap's limit: they were not checked, and are not held against the gateway. `conforms` is true only if the core and interface lists were run whole
 //! and every test in them that the suite can drive passed. `incomplete` counts the selected tests that got no verdict in this run,
 //! by why; all zeros if none.
 //!
@@ -76,7 +76,8 @@ pub(crate) enum Gap {
     WritesRefused,
     MissingCredential,
     MissingStandIn,
-    /// From the registry alone: nothing a gateway answers may excuse a test.
+    /// From the registry, or from a test conformance.md says cannot run: nothing else a
+    /// gateway answers may excuse one.
     NotDrivable,
 }
 
@@ -368,10 +369,15 @@ impl Report {
             };
         } else {
             if let Some(undriven) = self.undriven_after_passing_core() {
+                let rest = match undriven {
+                    1 => "1 core test cannot be driven, so it is not checked".to_owned(),
+                    count => {
+                        format!("{count} core tests cannot be driven, so they are not checked")
+                    }
+                };
                 let _ = writeln!(
                     out,
-                    "the gateway passed every core test the suite can drive; {undriven} core \
-                     tests cannot be driven yet, so they are not checked"
+                    "the gateway passed every core test the suite can drive; {rest}"
                 );
             }
         }

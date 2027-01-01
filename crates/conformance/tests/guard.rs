@@ -40,7 +40,7 @@ async fn report(tests: Vec<Test>, agents: &str, people: &str) -> Report {
         filter: Vec::new(),
         timeout: Duration::from_secs(30),
         credentials: Credentials::default(),
-        model_stand_in: None,
+        model_stand_in: Vec::new(),
         log: None,
     };
     run(&Registry::new(tests).unwrap(), &config).await.unwrap()

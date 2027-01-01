@@ -120,6 +120,8 @@ pub(super) struct World {
     pub(super) queued: Vec<Act>,
     /// Whether a refused model call has ended `overtaken`.
     pub(super) overtook: bool,
+    /// The calls and agents a fault has held once.
+    pub(super) held_once: BTreeSet<String>,
 }
 
 pub(super) fn refused(status: u16, reason: &str) -> Reply {
@@ -169,6 +171,7 @@ impl World {
             subordinates: Vec::new(),
             queued: Vec::new(),
             overtook: false,
+            held_once: BTreeSet::new(),
         }
     }
 

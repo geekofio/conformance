@@ -48,7 +48,7 @@ pub fn config(gateway: &Gateway, filter: &[&str], log: Option<LogSink>) -> Confi
         filter: filter.iter().map(|id| (*id).to_owned()).collect(),
         timeout: Duration::from_secs(30),
         credentials,
-        model_stand_in: Some(gateway.stand_in()),
+        model_stand_in: vec![gateway.stand_in()],
         log,
     }
 }

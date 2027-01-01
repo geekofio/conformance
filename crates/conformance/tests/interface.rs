@@ -293,11 +293,11 @@ async fn conforms(faults: &[Fault]) {
         interface.truncate(19);
         assert_eq!(interface, expected(split), "{report:#?}");
         assert!(report.conforms, "{report:#?}");
-        // 45 reference tests are unwritten.
+        // 43 reference tests are unwritten, and R10 and R34 cannot be driven.
         assert_eq!(report.exit_code(), if split { 2 } else { 0 });
-        assert_eq!(report.incomplete.unwritten, if split { 45 } else { 0 });
+        assert_eq!(report.incomplete.unwritten, if split { 43 } else { 0 });
         let undriven = usize::from(!split);
-        assert_eq!(report.not_drivable, undriven);
+        assert_eq!(report.not_drivable, if split { 2 } else { undriven });
         let text = report.to_text();
         let line = if split {
             "the gateway conforms: every core and interface test passed\n"
@@ -306,7 +306,7 @@ async fn conforms(faults: &[Fault]) {
              cannot be driven, so they are not checked\n"
         };
         assert!(text.contains(line), "{text}");
-        let part = "2 passed, 0 failed, 0 errored, 0 not built, 0 not run, 45 not written";
+        let part = "2 passed, 0 failed, 0 errored, 0 not built, 2 not run, 43 not written";
         assert_eq!(text.contains(part), split, "{text}");
         assert!(!text.contains("does not conform"), "{text}");
     }

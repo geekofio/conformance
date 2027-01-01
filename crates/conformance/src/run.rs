@@ -35,9 +35,9 @@ pub struct Config {
     pub filter: Vec<String>,
     pub timeout: Duration,
     pub credentials: Credentials,
-    /// Bound where the test instance sends its model calls, and served during the run. A test
-    /// that calls a model is not run without it.
-    pub model_stand_in: Option<TcpListener>,
+    /// Bound where the test instance sends its model calls, one for each address of that host,
+    /// and served during the run. A test that calls a model is not run if there is none.
+    pub model_stand_in: Vec<TcpListener>,
     /// None logs nothing.
     pub log: Option<LogSink>,
 }
@@ -116,6 +116,7 @@ impl Verdict {
                 StopKind::Failed => Outcome::Failed,
                 StopKind::Errored => Outcome::Errored,
                 StopKind::NotBuilt => Outcome::NotBuilt,
+                StopKind::CannotRun => return Verdict::not_run(Gap::NotDrivable, stop.reason),
             },
             reason: Some(stop.reason),
             request: stop.request,
@@ -125,7 +126,7 @@ impl Verdict {
 }
 
 /// The verdict on a test that has run. What it met decides, whatever it returned: failed first,
-/// then not built, then errored. conformance.md: a gateway that answers `no_executor` does not
+/// then not built, then errored, and only then that it cannot run. conformance.md: a gateway that answers `no_executor` does not
 /// conform.
 fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
     let result = result.unwrap_or_else(|| {
@@ -133,7 +134,10 @@ fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
             "the test panicked; this is a bug in the runner",
         ))
     });
-    let returned = result.err().filter(|stop| stop.kind != StopKind::NotBuilt);
+    let (cannot_run, returned): (Option<Stop>, Option<Stop>) = match result.err() {
+        Some(stop) if stop.kind == StopKind::CannotRun => (Some(stop), None),
+        stop => (None, stop.filter(|stop| stop.kind != StopKind::NotBuilt)),
+    };
     let met = [
         returned,
         record.failed.get().cloned(),
@@ -146,7 +150,7 @@ fn judge(result: Option<Result<(), Stop>>, record: &Record) -> Verdict {
     if let Some(request) = record.not_built.get() {
         return Verdict::stopped(Stop::not_built().at(request));
     }
-    match met.into_iter().next() {
+    match met.into_iter().next().or(cannot_run) {
         Some(stop) => Verdict::stopped(stop),
         None => Verdict {
             outcome: Outcome::Passed,
@@ -272,11 +276,9 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
     let calls_a_model = selected
         .iter()
         .any(|(_, test)| matches!(test.status, Status::NeedsStandIn(_)));
-    let stand_in = config
-        .model_stand_in
-        .as_ref()
-        .filter(|_| calls_a_model)
-        .map(StandIn::start)
+    let serves = calls_a_model && !config.model_stand_in.is_empty();
+    let stand_in = serves
+        .then(|| StandIn::start(&config.model_stand_in))
         .transpose()
         .map_err(|e| {
             RunError::StandIn(format!("could not serve the model stand-in: {}", e.kind()))
@@ -323,4 +325,33 @@ pub async fn run(registry: &Registry, config: &Config) -> Result<Report, RunErro
         config.filter.clone(),
         results,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_that_cannot_run_hides_nothing_it_met() {
+        let judged = |record: Record| judge(Some(Err(Stop::cannot_run("no room"))), &record);
+        let met = |stop: Stop| {
+            let record = Record::default();
+            record.note(stop);
+            judged(record).outcome
+        };
+        assert_eq!(met(Stop::errored("x")), Outcome::Errored);
+        assert_eq!(met(Stop::failed("x")), Outcome::Failed);
+
+        let record = Record::default();
+        let request = RequestLine {
+            method: "POST".to_owned(),
+            path: "/v0/steward/lease/check-in".to_owned(),
+        };
+        record.not_built.set(request).unwrap();
+        assert_eq!(judged(record).outcome, Outcome::NotBuilt);
+
+        let alone = judged(Record::default());
+        assert_eq!(alone.outcome, Outcome::NotRun);
+        assert!(matches!(alone.gap, Some(Gap::NotDrivable)));
+    }
 }

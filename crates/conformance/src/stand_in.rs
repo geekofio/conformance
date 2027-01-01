@@ -51,14 +51,16 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 impl StandIn {
-    /// Serves on a listener the caller has bound. It must be called in a tokio runtime.
-    pub(crate) fn start(listener: &std::net::TcpListener) -> io::Result<Self> {
-        let listener = listener.try_clone()?;
-        listener.set_nonblocking(true)?;
-        let listener = TcpListener::from_std(listener)?;
+    /// Serves on listeners the caller has bound. It must be called in a tokio runtime.
+    pub(crate) fn start(listeners: &[std::net::TcpListener]) -> io::Result<Self> {
         let state = Arc::new(Mutex::new(State::default()));
         let mut serving = JoinSet::new();
-        serving.spawn(accept(listener, state.clone()));
+        for listener in listeners {
+            let listener = listener.try_clone()?;
+            listener.set_nonblocking(true)?;
+            let listener = TcpListener::from_std(listener)?;
+            serving.spawn(accept(listener, state.clone()));
+        }
         Ok(StandIn {
             state,
             _serving: serving,
@@ -177,6 +179,10 @@ mod tests {
     async fn send(address: std::net::SocketAddr) -> String {
         let sent = tokio::task::spawn_blocking(move || {
             let mut stream = TcpStream::connect(address).unwrap();
+            // A listener that is bound and not served takes the connection and never answers.
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             let body = r#"{"model":"stand-in","maxTokens":9}"#;
             write!(
                 stream,
@@ -196,7 +202,7 @@ mod tests {
     async fn answers_as_it_is_told() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let stand_in = StandIn::start(&listener).unwrap();
+        let stand_in = StandIn::start(std::slice::from_ref(&listener)).unwrap();
         let mark = Instant::now();
 
         assert!(send(address).await.contains(r#""outputTokens":9"#));
@@ -220,7 +226,7 @@ mod tests {
     async fn holds_the_first_request_until_a_second_a_release_or_the_bound() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let stand_in = StandIn::start(&listener).unwrap();
+        let stand_in = StandIn::start(std::slice::from_ref(&listener)).unwrap();
         let hold = |bound| {
             stand_in.plan(Plan {
                 hold_first: Some(bound),
@@ -245,5 +251,18 @@ mod tests {
             stand_in.release();
         });
         assert!(asked.elapsed() >= short && asked.elapsed() < long);
+    }
+
+    #[tokio::test]
+    async fn serves_every_listener_it_is_given() {
+        let bind = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listeners = [bind(), bind()];
+        let stand_in = StandIn::start(&listeners).unwrap();
+        let mark = Instant::now();
+        for listener in &listeners {
+            let address = listener.local_addr().unwrap();
+            assert!(send(address).await.contains(r#""outputTokens":9"#));
+        }
+        assert_eq!(stand_in.arrived_since(mark).len(), 2);
     }
 }

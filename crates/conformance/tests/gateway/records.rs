@@ -207,6 +207,21 @@ impl World {
         }
     }
 
+    /// Files a model call for a person to decide.
+    pub(super) fn hold_model(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
+        let act = Act {
+            caller: caller.to_owned(),
+            call_id: call_id.to_owned(),
+            action: "callModel",
+            call: call.clone(),
+            asked: Instant::now(),
+        };
+        let request_id = self.next("act");
+        let body = json!({"outcome": "held", "callId": call_id, "requestId": request_id});
+        self.held_acts.insert(request_id, act);
+        (202, body)
+    }
+
     /// A permitted call: held, answered `allowed` or carried out at once.
     pub(super) fn carry(
         &mut self,
@@ -222,7 +237,9 @@ impl World {
             call: call.clone(),
             asked: Instant::now(),
         };
-        if self.has_named(Fault::Holds, action) {
+        // A model call that does not fit is refused and not held.
+        let does_not_fit = action == "callModel" && !self.fits(caller, call);
+        if self.has_named(Fault::Holds, action) && !does_not_fit {
             let request_id = self.next("act");
             let body = json!({"outcome": "held", "callId": call_id, "requestId": request_id});
             self.held_acts.insert(request_id, act);
