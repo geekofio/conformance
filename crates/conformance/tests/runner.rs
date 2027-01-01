@@ -298,7 +298,7 @@ fn two_tests_with_one_id_are_refused_at_start() {
 }
 
 #[test]
-fn the_shipped_cases_are_the_two_lists_and_two_reference_tests() {
+fn the_shipped_cases_are_the_three_lists() {
     let registry = Registry::standard().unwrap();
     let shipped: Vec<_> = registry
         .tests()
@@ -310,7 +310,7 @@ fn the_shipped_cases_are_the_two_lists_and_two_reference_tests() {
         let tests = registry.tests().iter();
         tests.filter(|t| wanted(&t.status)).count()
     };
-    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 0);
+    assert_eq!(count(|s| matches!(s, Status::Unwritten)), 45);
     assert_eq!(count(|s| matches!(s, Status::NotDrivable(_))), 0);
     let stubs: Vec<_> = registry
         .tests()
@@ -324,7 +324,7 @@ fn the_shipped_cases_are_the_two_lists_and_two_reference_tests() {
     assert_eq!(stubs, marked);
     let core = (1..=40).map(|n| (List::Core, format!("C{n}")));
     let interface = (1..=19).map(|n| (List::Interface, format!("I{n}")));
-    let reference = [29, 42].map(|n| (List::Reference, format!("R{n}")));
+    let reference = (1..=47).map(|n| (List::Reference, format!("R{n}")));
     let expected: Vec<_> = core.chain(interface).chain(reference).collect();
     let shipped: Vec<_> = shipped
         .into_iter()

@@ -283,7 +283,7 @@ async fn conforms(faults: &[Fault]) {
         } else {
             Gateway::start(faults)
         };
-        // With the reference list too, of which the suite has two tests.
+        // With the reference list too, of which the suite has two of the tests.
         let mut lists = vec![List::Core, List::Interface];
         if split {
             lists.push(List::Reference);
@@ -293,7 +293,9 @@ async fn conforms(faults: &[Fault]) {
         interface.truncate(19);
         assert_eq!(interface, expected(split), "{report:#?}");
         assert!(report.conforms, "{report:#?}");
-        assert_eq!(report.exit_code(), 0);
+        // 45 reference tests are unwritten.
+        assert_eq!(report.exit_code(), if split { 2 } else { 0 });
+        assert_eq!(report.incomplete.unwritten, if split { 45 } else { 0 });
         let undriven = usize::from(!split);
         assert_eq!(report.not_drivable, undriven);
         let text = report.to_text();
@@ -304,7 +306,7 @@ async fn conforms(faults: &[Fault]) {
              cannot be driven, so they are not checked\n"
         };
         assert!(text.contains(line), "{text}");
-        let part = "the suite has 2 of the 47 tests of the reference list\n";
+        let part = "2 passed, 0 failed, 0 errored, 0 not built, 0 not run, 45 not written";
         assert_eq!(text.contains(part), split, "{text}");
         assert!(!text.contains("does not conform"), "{text}");
     }

@@ -43,8 +43,6 @@ use serde::Serialize;
 use crate::model::{List, RequestLine};
 
 pub const SCHEMA_VERSION: u32 = 5;
-/// conformance.md numbers its reference tests R1 to R47.
-const REFERENCE_TESTS: usize = 47;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -344,15 +342,9 @@ impl Report {
             let names: Vec<&str> = self.nothing_checked.iter().map(|l| l.name()).collect();
             let _ = writeln!(out, "nothing was checked in: {}", names.join(", "));
         }
-        if self.lists.contains(&List::Reference) && self.filter.is_empty() {
-            let reference = self.tests.iter().filter(|t| t.list == List::Reference);
-            let had = reference.count();
-            if had < REFERENCE_TESTS {
-                let _ = writeln!(
-                    out,
-                    "the suite has {had} of the {REFERENCE_TESTS} tests of the reference list"
-                );
-            }
+        let no_reference = self.tests.iter().all(|test| test.list != List::Reference);
+        if self.lists.contains(&List::Reference) && no_reference {
+            out.push_str("the reference list has no tests in this suite\n");
         }
         if self.not_drivable > 0 {
             let _ = writeln!(

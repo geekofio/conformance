@@ -26,7 +26,7 @@ use geekofio_conformance::{
                   any failed; otherwise 2: the command was wrong, nothing was checked in a \
                   selected list, a test was errored (no connection, a timeout, an unreadable \
                   answer) or the run is incomplete. It is incomplete if a test was not run, \
-                  because it lacks a credential or the model stand-in's address or would write where it may not, or if the gateway \
+                  because the suite has not written it, it lacks a credential or the model stand-in's address or it would write where it may not, or if the gateway \
                   answered no_executor, which reports the test as not built. A test the suite \
                   cannot drive yet is listed and counted as not checked, and does not change the \
                   status."

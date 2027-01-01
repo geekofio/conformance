@@ -1,4 +1,4 @@
-//! The core and interface lists of conformance.md, and two tests of the reference list. Each core `basis` is the sentence of the core
+//! The three lists of conformance.md. Two tests of the reference list are written. Each core `basis` is the sentence of the core
 //! as quoted there, and each interface `basis` is the test's own sentence.
 
 /// A test that runs `body` under a current lease and leaves it current.
@@ -31,6 +31,7 @@ mod lists;
 mod logged;
 mod models;
 mod published;
+mod reference;
 mod requests;
 mod setup;
 mod statuses;
@@ -99,7 +100,10 @@ pub(crate) fn tests() -> Vec<Test> {
     // Reports list them in the specification's order.
     tests.sort_by_key(|test| test.id[1..].parse::<u32>().ok());
     tests.extend(interface::tests());
-    tests.extend(models::reference_tests());
+    let mut reference: Vec<Test> = reference::unwritten().collect();
+    reference.extend(models::reference_tests());
+    reference.sort_by_key(|test| test.id[1..].parse::<u32>().ok());
+    tests.extend(reference);
     tests
 }
 
