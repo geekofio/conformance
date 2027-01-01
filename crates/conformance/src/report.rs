@@ -342,10 +342,6 @@ impl Report {
             let names: Vec<&str> = self.nothing_checked.iter().map(|l| l.name()).collect();
             let _ = writeln!(out, "nothing was checked in: {}", names.join(", "));
         }
-        let no_reference = self.tests.iter().all(|test| test.list != List::Reference);
-        if self.lists.contains(&List::Reference) && no_reference {
-            out.push_str("the reference list has no tests in this suite\n");
-        }
         if self.not_drivable > 0 {
             let _ = writeln!(
                 out,
