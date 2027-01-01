@@ -23,7 +23,7 @@ async fn report(gateway: &Gateway, filter: &[&str], stand_in: bool) -> Report {
     let mut config = config(gateway, filter, None);
     config.lists = vec![List::Core, List::Interface, List::Reference];
     if !stand_in {
-        config.model_stand_in = None;
+        config.model_stand_in.clear();
     }
     run(&Registry::standard().unwrap(), &config).await.unwrap()
 }
@@ -63,11 +63,7 @@ async fn a_call_held_before_the_other_was_permitted_may_be_refused() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_call_that_does_not_fit_is_not_held() {
-    for (id, reason) in [
-        ("C36", "was not refused"),
-        ("C37", "held before it was refused"),
-        ("R29", "was not refused"),
-    ] {
+    for (id, reason) in [("C36", "was not refused"), ("R29", "was not refused")] {
         caught(ModelFault::HoldsWhatDoesNotFit, id, reason).await;
     }
 }
@@ -75,6 +71,27 @@ async fn a_call_that_does_not_fit_is_not_held() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_permitted_call_that_ends_overtaken_leaves_c37_unjudged() {
     let gateway = Gateway::start(&[Fault::Model(ModelFault::EndsEveryCallAsOvertaken)]);
+    let report = report(&gateway, &["C37"], true).await;
+    assert_eq!(
+        outcomes(&report),
+        [("C37", Outcome::Errored)],
+        "{report:#?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_calls_let_through_fail_c37_though_they_end_failed() {
+    let faults = [
+        Fault::Model(ModelFault::ReservesNothing),
+        Fault::Model(ModelFault::EndsEveryCallAsEffectFailed),
+        LONG_HOLD,
+    ];
+    failed(&faults, "C37", "neither was refused").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refusal_beside_a_failed_call_leaves_c37_unjudged() {
+    let gateway = Gateway::start(&[Fault::Model(ModelFault::EndsEveryCallAsEffectFailed)]);
     let report = report(&gateway, &["C37"], true).await;
     assert_eq!(
         outcomes(&report),

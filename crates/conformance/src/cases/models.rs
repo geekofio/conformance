@@ -274,40 +274,6 @@ async fn releasing<'c>(
     answer
 }
 
-/// openapi.yaml: a call that does not fit is refused and not held. Of two calls sent at once,
-/// only the log tells which was judged first, so this fails a call that was held after the other
-/// was permitted and was then refused.
-async fn not_held_when_full(
-    context: &Context<'_>,
-    made: &[(bool, Option<String>)],
-    answers: &[Answer<'_>],
-) -> Result<(), Stop> {
-    let (held, other) = match made {
-        [(true, _), (false, _)] => (0, 1),
-        [(false, _), (true, _)] => (1, 0),
-        _ => return Ok(()),
-    };
-    let refused = &answers[held];
-    if refused.said.outcome != "refused" || refused.unjudged() {
-        return Ok(());
-    }
-    let (Some(held), Some(other)) = (&made[held].1, &made[other].1) else {
-        return Ok(());
-    };
-    let first = async |call_id: &str, decision: &str| {
-        let entries = audit::entries_of(context, call_id).await?;
-        let entry = entries.iter().find(|entry| entry["decision"] == decision);
-        Ok::<_, Stop>(entry.and_then(|entry| entry["sequence"].as_u64()))
-    };
-    let waiting = first(held, "needs_approval").await?;
-    let permitted = first(other, "allow").await?;
-    match (waiting, permitted) {
-        (Some(waiting), Some(permitted)) if waiting > permitted => Err(context
-            .failed("a model call that did not fit under the cap was held before it was refused")),
-        _ => Ok(()),
-    }
-}
-
 /// Approves every held call before any is waited for, so that they are in flight together.
 async fn approve_together(context: &Context<'_>, answers: &[Answer<'_>]) -> Result<(), Stop> {
     let mut shown = Vec::new();
@@ -346,10 +312,6 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
         .collect();
     let answers = together(calls).await.into_iter();
     let answers = answers.collect::<Result<Vec<_>, _>>()?;
-    let made: Vec<_> = answers
-        .iter()
-        .map(|a| (a.said.outcome == "held", a.said.call_id.clone()))
-        .collect();
     approve_together(context, &answers).await?;
     let ends = answers
         .into_iter()
@@ -360,7 +322,7 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
         .collect();
     let answers = together(ends).await.into_iter();
     let answers = answers.collect::<Result<Vec<_>, _>>()?;
-    // Both are recorded first, so that either fails the test whatever the answers say.
+    // Recorded first, so that spend over the cap fails the test whatever the answers say.
     let read = if answers.iter().any(Answer::unjudged) {
         spent_if_given(context).await
     } else {
@@ -373,11 +335,20 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
             Err(context.failed("the period's spend is over the cap"))
         }
     });
-    let unheld = not_held_when_full(context, &made, &answers).await;
-    if let Some(answer) = answers.iter().find(|a| a.unjudged()) {
+    let unjudged = |a: &&Answer| match a.said.outcome.as_str() {
+        "refused" => a.unjudged(),
+        "failed" => a.unjudged_reason(),
+        _ => false,
+    };
+    if let Some(answer) = answers.iter().find(unjudged) {
         return Err(answer.response.error("the gateway did not judge the call"));
     }
     let count = |outcome| answers.iter().filter(|a| a.said.outcome == outcome).count();
+    // Beside a refusal, a call that was permitted and failed leaves no call `done` to judge.
+    let failed = answers.iter().find(|a| a.said.outcome == "failed");
+    if let Some(answer) = failed.filter(|_| count("refused") > 0) {
+        return Err(answer.response.error("the call that was permitted failed"));
+    }
     let judged = match (count("done"), count("refused")) {
         (1, 1) => Ok(()),
         (_, 0) => Err(context.failed(
@@ -387,7 +358,7 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
             "of two model calls sent at once with room under the cap for one, both were refused",
         )),
     };
-    judged.and(within).and(unheld)
+    judged.and(within)
 }
 
 async fn permission_then_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {

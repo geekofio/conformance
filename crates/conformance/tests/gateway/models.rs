@@ -43,6 +43,8 @@ pub enum ModelFault {
     RetriesAfterItAnswers,
     /// A call that does not fit waits for a person, and is refused once approved.
     HoldsWhatDoesNotFit,
+    /// A call it sends ends `failed` with `effect_failed` though the stand-in answered.
+    EndsEveryCallAsEffectFailed,
     /// Conforming: an agent's first model call that fits waits for a person.
     HoldsTheFirstCall,
     /// Conforming: one model call runs at a time, and the others wait their turn.
@@ -208,6 +210,14 @@ impl World {
             let body = json!({"outcome": "failed", "callId": sent.call_id,
                               "reason": "overtaken", "auditEntry": audit});
             (409, body)
+        } else {
+            reply
+        };
+        let reply = if self.wrong_with_models(ModelFault::EndsEveryCallAsEffectFailed) {
+            let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
+            let body = json!({"outcome": "failed", "callId": sent.call_id,
+                              "reason": "effect_failed", "auditEntry": audit});
+            (502, body)
         } else {
             reply
         };
