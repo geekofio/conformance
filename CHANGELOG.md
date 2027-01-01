@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/geekofio/conformance/compare/v0.1.0...v0.1.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* follow the charter's rules for the model call tests ([#15](https://github.com/geekofio/conformance/issues/15)) ([f0cade6](https://github.com/geekofio/conformance/commit/f0cade685d5d2ccb32e993cc2d893535ca1c314b))
+
 ## 0.1.0 (2027-01-01)
 
 
