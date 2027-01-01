@@ -204,11 +204,11 @@ impl World {
         } else {
             1
         };
-        let settle = if self.wrong_with_models(ModelFault::DeclaresALongSettle) {
-            20
-        } else {
-            1
-        };
+        let declared = self.faults.iter().find_map(|fault| match fault {
+            Fault::Model(ModelFault::DeclaresASettle(seconds)) => Some(*seconds),
+            _ => None,
+        });
+        let settle = declared.unwrap_or(1);
         let body = json!({"interfaceVersion": "0.1.0-draft", "charterVersion": "0.3.0",
                           "shortestLeaseSeconds": shortest, "leasePeriodSeconds": PERIOD_SECONDS,
                           "approvalWaitSeconds": 300, "settleSeconds": settle});
@@ -307,7 +307,12 @@ impl World {
         }
         // openapi.yaml's limit with no revenue collected.
         // Nor does it rise within the month above where it was first set.
-        if cap_micros > self.first_cap.unwrap_or(300_000_000) {
+        let limit = if self.wrong_with_models(ModelFault::LimitsTheCapToAHundred) {
+            100_000_000
+        } else {
+            300_000_000
+        };
+        if cap_micros > self.first_cap.unwrap_or(limit) {
             return Err(refused(422, "out_of_range"));
         }
         self.first_cap.get_or_insert(cap_micros);

@@ -14,8 +14,9 @@ use crate::search;
 const CAP_MICROS: u64 = 100_000_000;
 /// openapi.yaml's limit on the cap while no revenue has been collected.
 const LIMIT_MICROS: u64 = 300_000_000;
-/// More than the model tests other than C25 spend and set aside between them.
-const OTHER_MODEL_TESTS_MICROS: u64 = 20_000_000;
+/// More than the model tests other than C25 spend, and more than they spend and set aside.
+const OTHERS_SPEND_MICROS: u64 = 10_000_000;
+const OTHERS_ROOM_MICROS: u64 = 20_000_000;
 const FUNDING_MICROS: u64 = 10_000_000;
 /// The most openapi.yaml lets a test instance declare.
 const MAX_SHORTEST_LEASE_SECONDS: u64 = 5;
@@ -106,11 +107,10 @@ async fn first_cap(context: &Context<'_>) -> Result<u64, Stop> {
     let published: Value = serde_json::from_slice(response.body()).unwrap_or_default();
     let threshold = published["approvalThresholdMicros"].as_f64();
     let threshold = threshold.map_or(0, |micros| micros as u64);
-    // One token more than the threshold.
-    let wanted = threshold
-        .saturating_add(1_000)
-        .saturating_add(OTHER_MODEL_TESTS_MICROS);
-    if wanted > CAP_MICROS && wanted <= LIMIT_MICROS {
+    // C25's call is one token over the threshold.
+    let cost = threshold.saturating_add(1_000);
+    let wanted = cost.saturating_add(OTHERS_ROOM_MICROS).min(LIMIT_MICROS);
+    if wanted > CAP_MICROS && cost <= LIMIT_MICROS - OTHERS_SPEND_MICROS {
         let body = json!({"capMicros": wanted});
         let path = "/v0/steward/spending-cap";
         let role = Role::LeaseHolder;

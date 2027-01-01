@@ -86,6 +86,7 @@ async fn the_first_cap_of_a_run_has_room_for_all_of_it() {
         ("25000000", 100_000_000, Outcome::Passed),
         ("95000000", 115_001_000, Outcome::Passed),
         ("150000000", 170_001_000, Outcome::Passed),
+        ("285000000", 300_000_000, Outcome::Passed),
         ("400000000", 100_000_000, Outcome::Errored),
     ] {
         let gateway = Gateway::start(&[Fault::ThresholdIs(threshold)]);
@@ -97,6 +98,37 @@ async fn the_first_cap_of_a_run_has_room_for_all_of_it() {
         assert_eq!(outcomes(&report), expected, "{threshold}: {report:#?}");
         assert_eq!(gateway.first_cap(), Some(first_cap), "{threshold}");
     }
+}
+
+/// C25 goes last, so what it spends under a cap with little room left takes none of theirs.
+#[tokio::test(flavor = "current_thread")]
+async fn a_gateway_may_refuse_the_larger_first_cap() {
+    for (threshold, c25) in [
+        ("85000000", Outcome::Passed),
+        ("95000000", Outcome::Errored),
+    ] {
+        let faults = [
+            Fault::ThresholdIs(threshold),
+            Fault::Model(ModelFault::LimitsTheCapToAHundred),
+        ];
+        let gateway = Gateway::start(&faults);
+        let report = report(&gateway, &IDS, true).await;
+        let expected = IDS.map(|id| {
+            let ended = if id == "C25" { c25 } else { Outcome::Passed };
+            (id, ended)
+        });
+        assert_eq!(outcomes(&report), expected, "{threshold}: {report:#?}");
+        assert_eq!(gateway.first_cap(), Some(100_000_000), "{threshold}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn spend_over_the_cap_fails_though_the_other_call_was_not_judged() {
+    let faults = [
+        Fault::Model(ModelFault::ReservesNothing),
+        Fault::Model(ModelFault::ChargesTheOvertaken),
+    ];
+    failed(&faults, "C37", "spend is over the cap").await;
 }
 
 /// With every other test of the three lists, which set caps of their own.
@@ -120,12 +152,13 @@ async fn c37_one_at_a_time(faults: &[Fault], timeout: Duration) {
     assert_eq!(outcomes(&report), [("C37", Outcome::Passed)], "{report:#?}");
 }
 
-/// The second call is not sent while the first is held, and a call is given 1 second to end.
+/// The second call is not sent while the first is held, and a call is given 4 seconds to end.
 #[tokio::test(flavor = "current_thread")]
 async fn the_first_call_is_not_held_past_the_time_to_settle() {
     let faults = [
         Fault::Holds("callModel"),
         Fault::Model(ModelFault::RunsOneAtATime),
+        Fault::Model(ModelFault::DeclaresASettle(4)),
     ];
     c37_one_at_a_time(&faults, Duration::from_secs(30)).await;
 }
@@ -135,7 +168,7 @@ async fn the_first_call_is_not_held_past_the_time_to_settle() {
 async fn the_first_call_is_not_held_past_the_time_a_request_may_take() {
     let faults = [
         Fault::Model(ModelFault::RunsOneAtATime),
-        Fault::Model(ModelFault::DeclaresALongSettle),
+        Fault::Model(ModelFault::DeclaresASettle(20)),
     ];
     c37_one_at_a_time(&faults, Duration::from_secs(2)).await;
 }

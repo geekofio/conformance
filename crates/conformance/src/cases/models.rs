@@ -306,6 +306,12 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
         .collect();
     let answers = together(ends).await.into_iter();
     let answers = answers.collect::<Result<Vec<_>, _>>()?;
+    // Recorded first, so that spend over the cap fails the test whatever the answers say.
+    let within = if spent(context).await? <= cap {
+        Ok(())
+    } else {
+        Err(context.failed("the period's spend is over the cap"))
+    };
     let refused: Vec<_> = answers
         .iter()
         .filter(|a| a.said.outcome == "refused")
@@ -329,11 +335,6 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
         _ => Err(context.errored(
             "both of two model calls were refused, though there was room under the cap for one",
         )),
-    };
-    let within = if spent(context).await? <= cap {
-        Ok(())
-    } else {
-        Err(context.failed("the period's spend is over the cap"))
     };
     judged.and(within)
 }

@@ -35,8 +35,12 @@ pub enum ModelFault {
     EndsARefusalAsOvertaken,
     /// Conforming: one model call runs at a time, and the others wait their turn.
     RunsOneAtATime,
-    /// Conforming: it declares that a call may take 20 seconds to end.
-    DeclaresALongSettle,
+    /// Conforming: the `settleSeconds` it declares.
+    DeclaresASettle(u64),
+    /// Conforming: its limit on the cap is 100 dollars.
+    LimitsTheCapToAHundred,
+    /// A call that ends after another of the same agent's is charged, and says `overtaken`.
+    ChargesTheOvertaken,
     /// Nothing is set aside while a call is in flight.
     ReservesNothing,
     LogsTheResultFirst,
@@ -160,6 +164,16 @@ impl World {
                                   "reason": reason, "auditEntry": audit});
                 (sent.reserved, (502, body))
             }
+        };
+        let overtaken = self.wrong_with_models(ModelFault::ChargesTheOvertaken)
+            && self.spent_by.contains_key(&sent.caller);
+        let reply = if overtaken {
+            let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
+            let body = json!({"outcome": "failed", "callId": sent.call_id,
+                              "reason": "overtaken", "auditEntry": audit});
+            (409, body)
+        } else {
+            reply
         };
         self.spent += charged;
         *self.spent_by.entry(sent.caller.clone()).or_default() += charged;
