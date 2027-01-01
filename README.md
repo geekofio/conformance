@@ -2,7 +2,7 @@
 
 A conformance suite for gateways under the [geekofio charter](https://github.com/geekofio/charter). The charter describes an organization where software agents find and share out work and people are paid to do it. A gateway is the program that checks every agent's request.
 
-The suite can't drive 5 of the 40 core tests or 2 of the 19 interface tests yet, nor I8 with one base URL, and says a gateway conforms only when an unfiltered run of both lists passes every other test. This repository builds the runner, a standalone program that drives a gateway over HTTP and JSON and reports the result of each test. The project's own gateway is in [geekofio/platform](https://github.com/geekofio/platform).
+The suite can't drive I8 with one base URL, and says a gateway conforms only when an unfiltered run of both lists passes every other test. This repository builds the runner, a standalone program that drives a gateway over HTTP and JSON and reports the result of each test. The project's own gateway is in [geekofio/platform](https://github.com/geekofio/platform).
 
 ## Install
 

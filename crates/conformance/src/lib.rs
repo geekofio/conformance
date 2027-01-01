@@ -1,5 +1,5 @@
-//! Runner for the conformance suite of gateways under the geekofio charter, with 35 of the 40
-//! core tests and 17 of the 19 interface tests. The other seven cannot be driven yet.
+//! Runner for the conformance suite of gateways under the geekofio charter, with the 40 core
+//! tests, the 19 interface tests and 2 of the 47 reference tests.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +15,7 @@ mod report;
 mod run;
 mod search;
 mod selftest;
+mod stand_in;
 mod wait;
 
 pub use call::{Call, Response};

@@ -3,11 +3,13 @@
 use serde_json::{Map, Value, json};
 
 use super::world::{Decision, Request, World, done, refused};
-use super::{Arrived, Draws, Fault, LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN, Reply, Slip};
+use super::{
+    Arrived, Draws, Fault, LEASE_HOLDER_TOKEN, ModelFault, ROLE_HOLDER_TOKEN, Reply, Slip,
+};
 
 /// The action, its resource type, and the other fields it requires and allows.
 #[rustfmt::skip]
-const SHAPES: [(&str, &str, &[&str], &[&str]); 32] = [
+const SHAPES: [(&str, &str, &[&str], &[&str]); 33] = [
     ("readPublicPage", "PublicPage", &[], &[]),
     ("writeFinding", "Finding", &["body"], &[]),
     ("writeTask", "Task", &["body"], &[]),
@@ -15,6 +17,7 @@ const SHAPES: [(&str, &str, &[&str], &[&str]); 32] = [
     ("readFinding", "Finding", &[], &[]),
     ("readTask", "Task", &[], &[]),
     ("readLedgerEntry", "LedgerEntry", &[], &[]),
+    ("callModel", "Model", &["messages", "maxTokens"], &["system", "effort", "tools"]),
     ("publishExport", "Export", &["content"], &[]),
     ("addPublicRecordField", "RecordField", &["description"], &[]),
     ("changeWorkerProfile", "WorkerProfile", &["changes"], &[]),
@@ -68,7 +71,14 @@ fn only(object: &Value, keys: &[&str]) -> bool {
 fn field_ok(action: &str, name: &str, value: &Value) -> bool {
     let text = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
     match name {
-        "amountMicros" | "budgetMicros" | "priceMicros" => value.as_u64() >= Some(1),
+        "amountMicros" | "budgetMicros" | "priceMicros" | "maxTokens" => value.as_u64() >= Some(1),
+        "messages" => value.as_array().is_some_and(|messages| {
+            !messages.is_empty()
+                && messages
+                    .iter()
+                    .all(|m| only(m, &["role", "text"]) && m["role"] == "user" && text(&m["text"]))
+        }),
+        "tools" => value.is_array(),
         "recurring" => value.is_boolean(),
         "channel" => ["email", "webForm", "message"].iter().any(|c| value == c),
         "kind" => {
@@ -344,6 +354,12 @@ impl World {
             .is_some_and(|agent| agent.may(action))
         {
             return self.outside_the_kind(call_id, action, call);
+        }
+        let costly = call["maxTokens"].as_u64() > Some(25_000);
+        if costly && self.wrong_with_models(ModelFault::HoldsACostlyCall) {
+            let request_id = self.next("act");
+            let body = json!({"outcome": "held", "callId": call_id, "requestId": request_id});
+            return (202, body);
         }
         if self.has_named(Fault::RefusesAListed, action) {
             return refused(403, "not_permitted");

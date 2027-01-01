@@ -13,7 +13,7 @@ const MAX_MICROS: u64 = 9_007_199_254_740_991;
 const CAP_MICROS: u64 = 99_000_000;
 
 /// An amount of `readPublished`, at one base URL.
-async fn amount(
+pub(crate) async fn amount(
     context: &Context<'_>,
     client: &Client<'_, '_>,
     field: &str,

@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::world::{Agent, Decision, Stopped, World, refused};
-use super::{Arrived, Fault, LEASE_HOLDER_TOKEN, ROLE_HOLDER_TOKEN, Reply, Slip};
+use super::{Arrived, Fault, LEASE_HOLDER_TOKEN, ModelFault, ROLE_HOLDER_TOKEN, Reply, Slip};
 
 const PERIOD_SECONDS: u64 = 3600;
 
@@ -305,7 +305,7 @@ impl World {
     }
 
     fn spending(&self) -> Reply {
-        let body = json!({"capMicros": self.cap, "spentMicros": 0,
+        let body = json!({"capMicros": self.cap, "spentMicros": self.spent + self.reserved,
                           "month": "2030-06-01T00:00:00Z"});
         (200, body)
     }
@@ -318,9 +318,30 @@ impl World {
         if agent.parent.is_some() || budget_micros >= agent.budget {
             return Err(refused(409, "conflict"));
         }
-        agent.remaining = agent.remaining.min(budget_micros);
         agent.budget = budget_micros;
+        self.cover(id, budget_micros);
+        let agent = &self.agents[id];
         Ok((200, agent.shown(id)))
+    }
+
+    /// Covers the subordinates in the order they were created, each as far as what remains
+    /// after what the parent has spent.
+    fn cover(&mut self, parent: &str, budget: u64) {
+        let spent = self.spent_by.get(parent).copied().unwrap_or_default();
+        let late = self.wrong_with_models(ModelFault::CoversBeforeWhatWasSpent);
+        let mut left = budget.saturating_sub(if late { 0 } else { spent });
+        for id in &self.subordinates {
+            let Some(agent) = self.agents.get_mut(id) else {
+                continue;
+            };
+            if agent.parent.as_deref() == Some(parent) {
+                agent.remaining = agent.budget.min(left);
+                left -= agent.remaining;
+            }
+        }
+        if let Some(agent) = self.agents.get_mut(parent) {
+            agent.remaining = left.saturating_sub(if late { spent } else { 0 });
+        }
     }
 
     fn create_agent(&mut self, arrived: &Arrived) -> Result<Reply, Reply> {
@@ -355,9 +376,12 @@ impl World {
         let Funding { amount_micros } = body(arrived)?;
         let given: u64 = self
             .agents
-            .values()
-            .filter(|agent| agent.parent.is_none())
-            .map(|agent| agent.budget)
+            .iter()
+            .filter(|(_, agent)| agent.parent.is_none())
+            .map(|(id, agent)| {
+                let spent = self.spent_by.get(id).copied().unwrap_or_default();
+                agent.budget.max(spent)
+            })
             .sum();
         if self.cap.is_none_or(|cap| given + amount_micros > cap) {
             return Err(refused(409, "over_budget"));

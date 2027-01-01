@@ -37,6 +37,7 @@ async fn everything_as(effect: Effect, body: TestFn, url: &str) -> (Outcome, Str
         timeout: Duration::from_secs(30),
         credentials: Credentials::from_specs(&["steward=VAR".to_owned()], |_| Some(TOKEN.into()))
             .unwrap(),
+        model_stand_in: None,
         log: Some(Box::new(move |line| {
             sink.borrow_mut().push_str(line);
             sink.borrow_mut().push('\n');

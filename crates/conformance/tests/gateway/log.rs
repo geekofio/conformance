@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::broken::{base64, percent};
 use super::world::{World, refused};
-use super::{Arrived, Fault, Lack, Reply, Slip, Tamper, TextAs};
+use super::{Arrived, Fault, Lack, ModelFault, Reply, Slip, Tamper, TextAs};
 
 const PAGE: usize = 7;
 
@@ -130,6 +130,42 @@ impl World {
             }
         }
         self.append(entry);
+    }
+
+    /// The result of a model call, naming the permission for it.
+    pub(super) fn record_result(
+        &mut self,
+        caller: &str,
+        call_id: &str,
+        resource: &Value,
+        charged: u64,
+        answer: &Value,
+    ) {
+        let permission = self
+            .log
+            .iter()
+            .rposition(|entry| entry["callId"] == call_id && entry["decision"] == "allow");
+        let Some(at) = permission else {
+            return;
+        };
+        let allow = self.log[at].clone();
+        let mut entry = json!({
+            "callId": call_id, "chain": self.chain(caller), "action": "callModel",
+            "resource": resource, "decision": answer["outcome"],
+            "context": {"completesSequence": allow["sequence"], "completesHash": allow["hash"]},
+        });
+        if answer["outcome"] == "done" {
+            entry["context"]["chargedMicros"] = json!(charged);
+        } else {
+            entry["reason"] = answer["reason"].clone();
+        }
+        if self.wrong_with_models(ModelFault::LogsTheResultFirst) && at + 1 == self.log.len() {
+            self.log.pop();
+            self.append(entry);
+            self.append(allow);
+        } else {
+            self.append(entry);
+        }
     }
 
     pub(super) fn record_act(&mut self, act: &str, resource_type: &str, id: &str) {

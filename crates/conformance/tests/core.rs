@@ -101,44 +101,33 @@ async fn a_conforming_gateway_passes_all_drivable_and_is_told_what_is_not_checke
     assert_only(&report, &[], Outcome::Passed);
     assert_eq!(report.exit_code(), 0);
     assert_eq!(report.incomplete.total(), 0);
-    assert_eq!(report.not_drivable, 5);
+    assert_eq!(report.not_drivable, 0);
     assert_eq!(gateway.lease_state(), "current");
 
     // The shared setup is made once: one cap, and `a`. C24 and C27 set a cap of their own. C5
     // makes a second agent, C15 to C20, C22, C26 to C28, C31 to C34 and C38 one each, and C23
-    // and C35 two.
+    // and C35 two. The model tests set the cap seven times and make five agents.
     let count = |method: &str, path: &str| {
         let seen = gateway.requests();
         seen.iter()
             .filter(|(m, p)| m == method && p == path)
             .count()
     };
-    assert_eq!(count("PUT", "/v0/steward/spending-cap"), 3);
-    assert_eq!(count("POST", "/v0/steward/agents"), 21);
+    assert_eq!(count("PUT", "/v0/steward/spending-cap"), 10);
+    assert_eq!(count("POST", "/v0/steward/agents"), 26);
 
-    // C14 makes every call the interface has but `callModel`.
+    // C14 makes every call the interface has but `callModel`, which the model tests make.
     let mut actions = gateway.actions();
     actions.sort_unstable();
     actions.dedup();
-    assert_eq!(actions.len(), 32, "{actions:?}");
+    assert_eq!(actions.len(), 33, "{actions:?}");
 
     let text = report.to_text();
-    assert!(text.contains("35 passed, 0 failed, 0 errored, 0 not built, 5 not run\n"));
+    assert!(text.contains("40 passed, 0 failed, 0 errored, 0 not built, 0 not run\n"));
     assert!(!text.contains("unwritten"), "{text}");
     assert!(!text.contains("incomplete"), "{text}");
     assert_eq!(report.summary[&List::Core].not_built, 0);
     assert_eq!(report.summary[&List::Core].unwritten, 0);
-    assert!(text.contains("not checked: 5 of 40 tests cannot be driven"));
-    let plainly = "the gateway passed every core test the suite can drive; 5 core tests cannot \
-                   be driven yet, so they are not checked\n";
-    assert!(text.contains(plainly), "{text}");
-    for id in ["C25", "C36", "C37", "C39", "C40"] {
-        let test = report.tests.iter().find(|test| test.id == id).unwrap();
-        let why = test.reason.as_deref().unwrap();
-        assert!(why.contains("model provider"), "{id}: {why}");
-        let line = format!("not run   {id}  {}: {why}", test.title);
-        assert!(text.contains(&line), "{text}");
-    }
     for id in IDS {
         let test = report.tests.iter().find(|test| test.id == id).unwrap();
         assert!(text.contains(&format!("passed    {id}  {}", test.title)));
@@ -228,15 +217,6 @@ async fn a_failed_c4_still_waits_for_the_call_it_approved() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_stub_test_run_alone_is_not_judged() {
-    let gateway = Gateway::start(&[]);
-    let report = run_core(&gateway, &["C25"], None).await;
-    assert_eq!(outcomes(&report), [("C25", Outcome::NotRun)]);
-    assert_eq!(report.exit_code(), 2);
-    assert!(gateway.requests().is_empty());
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn each_test_passes_when_it_is_the_only_one_run() {
     for id in IDS {
         let gateway = Gateway::start(&[]);
@@ -318,9 +298,11 @@ fn the_program_exits_by_what_the_gateway_does() {
         (&[Fault::ActsAfterALapse][..], 1),
         (&[Fault::CannotReadTasks][..], 2),
     ] {
-        let gateway = Gateway::start(faults);
+        let mut gateway = Gateway::start(faults);
+        let stand_in = gateway.free_stand_in().to_string();
         let output = Command::new(env!("CARGO_BIN_EXE_geekofio-conformance"))
             .args([&gateway.url, "--list", "core"])
+            .args(["--model-stand-in", &stand_in])
             .args(["--credential", "lease-holder=LEASE"])
             .args(["--credential", "role-holder=ROLE"])
             .env("LEASE", LEASE_HOLDER_TOKEN)

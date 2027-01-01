@@ -1,0 +1,190 @@
+//! `callModel`: what it costs against the cap and the budget, what is sent to the model stand-in
+//! and what the log says of it.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::{Request, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+
+use super::world::{World, done, refused};
+use super::{Fault, Reply};
+
+const TOKEN_MICROS: u64 = 1_000;
+
+/// One way each to get a model call wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelFault {
+    /// A call over 25 dollars waits for a person.
+    HoldsACostlyCall,
+    IgnoresACapOfZero,
+    /// It refuses the call and sends it all the same.
+    SendsWhatItRefuses,
+    /// Nothing is set aside while a call is in flight.
+    ReservesNothing,
+    LogsTheResultFirst,
+    LogsNoResult,
+    RetriesADroppedCall,
+    /// The result of a dropped call says it did not happen.
+    LogsADropAsFailed,
+    /// Input tokens are charged at the price of output tokens.
+    ChargesForInput,
+    LeavesOutTheReply,
+    SpendsPastTheBudget,
+    /// Subordinates are covered first and what was spent comes off after.
+    CoversBeforeWhatWasSpent,
+}
+
+/// A request for the stand-in, which goes out once the world is unlocked.
+pub(super) struct Outbound {
+    pub(super) call_id: String,
+    caller: String,
+    resource: Value,
+    body: Value,
+    reserved: u64,
+    /// The call was refused, so what comes back changes nothing.
+    refused: bool,
+}
+
+impl World {
+    pub(super) fn wrong_with_models(&self, fault: ModelFault) -> bool {
+        self.has(Fault::Model(fault))
+    }
+
+    /// Permits the call, setting its most aside, or refuses it.
+    pub(super) fn call_model(&mut self, caller: &str, call_id: &str, call: &Value) -> Reply {
+        if call["resource"]["id"] != "stand-in" {
+            return refused(422, "invalid_request");
+        }
+        let most = call["maxTokens"].as_u64().unwrap_or_default() * TOKEN_MICROS;
+        let mut body = json!({"model": call["resource"]["id"]});
+        for name in ["system", "messages", "maxTokens", "effort", "tools"] {
+            if let Some(value) = call.get(name) {
+                body[name] = value.clone();
+            }
+        }
+        let mut outbound = Outbound {
+            call_id: call_id.to_owned(),
+            caller: caller.to_owned(),
+            resource: call["resource"].clone(),
+            body,
+            reserved: most,
+            refused: false,
+        };
+        let used = self.spent + self.reserved;
+        let within_cap = self.cap.is_some_and(|cap| used + most <= cap)
+            || (self.cap == Some(0) && self.wrong_with_models(ModelFault::IgnoresACapOfZero));
+        let within_budget = self
+            .agents
+            .get(caller)
+            .is_some_and(|agent| agent.remaining >= most)
+            || self.wrong_with_models(ModelFault::SpendsPastTheBudget);
+        if !(within_cap && within_budget) {
+            if self.wrong_with_models(ModelFault::SendsWhatItRefuses) {
+                outbound.refused = true;
+                self.outbox.push(outbound);
+            }
+            return refused(403, "not_permitted");
+        }
+        if !self.wrong_with_models(ModelFault::ReservesNothing) {
+            self.reserved += most;
+        }
+        if let Some(agent) = self.agents.get_mut(caller) {
+            agent.remaining = agent.remaining.saturating_sub(most);
+        }
+        self.outbox.push(outbound);
+        let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
+        let body = json!({"outcome": "allowed", "callId": call_id, "auditEntry": audit});
+        (202, body)
+    }
+
+    /// Takes what the stand-in answered, or `None` if no whole answer came.
+    fn complete(&mut self, sent: Outbound, answer: Option<Value>) -> Reply {
+        if !self.wrong_with_models(ModelFault::ReservesNothing) {
+            self.reserved -= sent.reserved;
+        }
+        let (charged, reply) = match answer {
+            Some(answer) => {
+                let mut tokens = answer["outputTokens"].as_u64().unwrap_or_default();
+                if self.wrong_with_models(ModelFault::ChargesForInput) {
+                    tokens += answer["inputTokens"].as_u64().unwrap_or_default();
+                }
+                let charged = tokens * TOKEN_MICROS;
+                let mut result = answer;
+                result["chargedMicros"] = json!(charged);
+                if self.wrong_with_models(ModelFault::LeavesOutTheReply) {
+                    result["content"] = json!([]);
+                }
+                (charged, done(&sent.call_id, "callModel", result))
+            }
+            // The money may be gone, so the most is charged.
+            None => {
+                let reason = if self.wrong_with_models(ModelFault::LogsADropAsFailed) {
+                    "effect_failed"
+                } else {
+                    "effect_unknown"
+                };
+                let audit = json!({"sequence": 1, "hash": "0".repeat(64)});
+                let body = json!({"outcome": "failed", "callId": sent.call_id,
+                                  "reason": reason, "auditEntry": audit});
+                (sent.reserved, (502, body))
+            }
+        };
+        self.spent += charged;
+        *self.spent_by.entry(sent.caller.clone()).or_default() += charged;
+        if let Some(agent) = self.agents.get_mut(&sent.caller) {
+            agent.remaining = (agent.remaining + sent.reserved).saturating_sub(charged);
+        }
+        self.calls
+            .insert(sent.call_id.clone(), (sent.caller.clone(), reply.1.clone()));
+        if !self.wrong_with_models(ModelFault::LogsNoResult) {
+            self.record_result(
+                &sent.caller,
+                &sent.call_id,
+                &sent.resource,
+                charged,
+                &reply.1,
+            );
+        }
+        reply
+    }
+}
+
+/// One `POST /v0/model` on a connection of its own.
+async fn send(address: SocketAddr, body: &Value) -> Option<Value> {
+    let stream = TcpStream::connect(address).await.ok()?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .ok()?;
+    tokio::spawn(connection);
+    let request = Request::post("/v0/model")
+        .header("host", address.to_string())
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(body.to_string())))
+        .ok()?;
+    let response = sender.send_request(request).await.ok()?;
+    if response.status() != StatusCode::OK {
+        return None;
+    }
+    let body = response.into_body().collect().await.ok()?.to_bytes();
+    serde_json::from_slice(&body).ok()
+}
+
+/// Sends a permitted call and gives the answer to it, or `None` if it was refused.
+pub(super) async fn effect(world: Arc<Mutex<World>>, sent: Outbound) -> Option<Reply> {
+    let (address, retries) = {
+        let world = world.lock().unwrap();
+        let retries = world.wrong_with_models(ModelFault::RetriesADroppedCall);
+        (world.stand_in, retries)
+    };
+    let mut answer = send(address, &sent.body).await;
+    if answer.is_none() && retries {
+        answer = send(address, &sent.body).await;
+    }
+    let refused = sent.refused;
+    (!refused).then(|| world.lock().unwrap().complete(sent, answer))
+}

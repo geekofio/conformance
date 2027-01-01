@@ -1,4 +1,5 @@
-//! The interface list of conformance.md, but for the two tests it marks `[stub]`.
+//! The interface list of conformance.md. The two tests it marks `[stub]` are with the other
+//! model calls.
 
 mod callers;
 mod operations;
@@ -8,7 +9,7 @@ mod retries;
 
 use serde_json::Value;
 
-use super::{BOTH, LEASE_HOLDER, api, stubs};
+use super::{BOTH, LEASE_HOLDER, api, models};
 use crate::context::Context;
 use crate::credentials::Role;
 use crate::model::{Effect, List, Phase, Status, Stop, Test, TestFn};
@@ -173,6 +174,6 @@ pub(super) fn tests() -> Vec<Test> {
             record::i17,
         ),
     ];
-    tests.extend(stubs::interface_tests());
+    tests.extend(models::interface_tests());
     tests
 }

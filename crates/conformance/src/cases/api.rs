@@ -1,5 +1,8 @@
 //! The operations of openapi.yaml that the tests use, under its names.
 
+use std::future::{Future, poll_fn};
+use std::task::Poll;
+
 use hyper::Method;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -117,6 +120,28 @@ impl Answer<'_> {
             Ok(())
         }
     }
+}
+
+/// Polls every future until all have ended, so that their requests are in flight together.
+pub(crate) async fn together<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut futures: Vec<_> = futures.into_iter().map(Box::pin).collect();
+    let mut ended: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    poll_fn(|cx| {
+        for (future, output) in futures.iter_mut().zip(&mut ended) {
+            if output.is_none()
+                && let Poll::Ready(value) = future.as_mut().poll(cx)
+            {
+                *output = Some(value);
+            }
+        }
+        if ended.iter().all(Option::is_some) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    ended.into_iter().flatten().collect()
 }
 
 /// An id or a name that no other run uses.

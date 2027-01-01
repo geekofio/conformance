@@ -201,6 +201,7 @@ impl World {
             "readTask" | "readFinding" => self.read(call_id, action, call),
             "fundSubordinate" => self.fund_subordinate(caller, call_id, call),
             "createSubordinate" => self.create(caller, call_id, call),
+            "callModel" => self.call_model(caller, call_id, call),
             // Retiring an agent that no test makes.
             _ => refused(404, "not_found"),
         }

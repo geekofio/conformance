@@ -1,4 +1,4 @@
-use super::Slip;
+use super::{ModelFault, Slip};
 
 /// One way to break the charter, or one thing a conforming gateway may do differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +165,7 @@ pub enum Fault {
     /// Once C28 has written its marker, answers to `call` and to the lease's reads hold it.
     EchoesTheMarker(TextAs),
     Slips(Slip),
+    Model(ModelFault),
 }
 
 /// What a text's entry gives as its fingerprint.

@@ -1,11 +1,13 @@
 //! What the gateway holds, and the rules that are not one operation's.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::keys::Kept;
+use super::models::Outbound;
 use super::records::Act;
 use super::{Arrived, Change, Draws, Fault, Reply, Side, Slip};
 
@@ -104,6 +106,14 @@ pub(super) struct World {
     pub(super) calls: BTreeMap<String, (String, Value)>,
     pub(super) filed: BTreeMap<String, Request>,
     pub(super) attempts: Vec<Value>,
+    pub(super) stand_in: SocketAddr,
+    pub(super) outbox: Vec<Outbound>,
+    /// What model calls have cost this month, and the most those in flight may.
+    pub(super) spent: u64,
+    pub(super) reserved: u64,
+    pub(super) spent_by: BTreeMap<String, u64>,
+    /// Subordinates in the order they were created.
+    pub(super) subordinates: Vec<String>,
 }
 
 pub(super) fn refused(status: u16, reason: &str) -> Reply {
@@ -118,7 +128,7 @@ pub(super) fn done(call_id: &str, action: &str, result: Value) -> Reply {
 }
 
 impl World {
-    pub(super) fn new(faults: &[Fault]) -> Self {
+    pub(super) fn new(faults: &[Fault], stand_in: SocketAddr) -> Self {
         World {
             faults: faults.to_vec(),
             started: Instant::now(),
@@ -144,6 +154,12 @@ impl World {
             calls: BTreeMap::new(),
             filed: BTreeMap::new(),
             attempts: Vec::new(),
+            stand_in,
+            outbox: Vec::new(),
+            spent: 0,
+            reserved: 0,
+            spent_by: BTreeMap::new(),
+            subordinates: Vec::new(),
         }
     }
 
@@ -328,6 +344,7 @@ impl World {
         };
         let (_, done) = done(&call_id, "createSubordinate", result);
         if change != Some(Change::Nothing) {
+            self.subordinates.push(subordinate.clone());
             self.agents.insert(subordinate, agent);
         }
         if let Some(parent) = self.agents.get_mut(&parent) {

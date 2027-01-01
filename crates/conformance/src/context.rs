@@ -11,6 +11,7 @@ use crate::credentials::{Credentials, Role, Secret};
 use crate::model::{Effect, RequestLine, Stop, StopKind};
 use crate::redact::Redactor;
 use crate::search::{self, hex};
+use crate::stand_in::StandIn;
 use crate::wait;
 
 const EXCERPT_CHARS: usize = 200;
@@ -32,6 +33,8 @@ pub struct Context<'a> {
     pub(crate) issued: &'a RefCell<Vec<Secret>>,
     /// Every text the run has written and searched the log for.
     pub(crate) written: &'a RefCell<Vec<String>>,
+    /// There if the run was given an address for it.
+    pub(crate) stand_in: Option<&'a StandIn>,
 }
 
 /// What a test has met so far, whatever it then does with it.
@@ -111,6 +114,12 @@ impl<'a> Context<'a> {
     /// Said with the verdict if the test passes. The first is kept.
     pub(crate) fn note(&self, text: &'static str) {
         let _ = self.record.note.set(text);
+    }
+
+    pub(crate) fn stand_in(&self) -> Result<&'a StandIn, Stop> {
+        self.stand_in.ok_or_else(|| {
+            self.errored("the test calls a model without declaring it; this is a bug in the suite")
+        })
     }
 
     /// The token for a role the test declared in `Test::needs`.
