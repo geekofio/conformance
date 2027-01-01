@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -24,6 +25,12 @@ pub enum ModelFault {
     IgnoresACapOfZero,
     /// It refuses the call and sends it all the same.
     SendsWhatItRefuses,
+    /// It answers the refusal, then sends the call.
+    SendsAfterItRefuses,
+    /// A call that does not fit is refused as `unavailable`, which judges nothing.
+    RefusesAsUnavailable,
+    /// The permission has no `hash` and the result no `completesHash`.
+    LeavesOutTheHashes,
     /// Nothing is set aside while a call is in flight.
     ReservesNothing,
     LogsTheResultFirst,
@@ -48,6 +55,8 @@ pub(super) struct Outbound {
     reserved: u64,
     /// The call was refused, so what comes back changes nothing.
     refused: bool,
+    /// It goes out after the answer has.
+    pub(super) late: bool,
 }
 
 impl World {
@@ -74,6 +83,7 @@ impl World {
             body,
             reserved: most,
             refused: false,
+            late: false,
         };
         let used = self.spent + self.reserved;
         let within_cap = self.cap.is_some_and(|cap| used + most <= cap)
@@ -84,9 +94,14 @@ impl World {
             .is_some_and(|agent| agent.remaining >= most)
             || self.wrong_with_models(ModelFault::SpendsPastTheBudget);
         if !(within_cap && within_budget) {
-            if self.wrong_with_models(ModelFault::SendsWhatItRefuses) {
+            let late = self.wrong_with_models(ModelFault::SendsAfterItRefuses);
+            if late || self.wrong_with_models(ModelFault::SendsWhatItRefuses) {
                 outbound.refused = true;
+                outbound.late = late;
                 self.outbox.push(outbound);
+            }
+            if self.wrong_with_models(ModelFault::RefusesAsUnavailable) {
+                return refused(503, "unavailable");
             }
             return refused(403, "not_permitted");
         }
@@ -181,6 +196,9 @@ pub(super) async fn effect(world: Arc<Mutex<World>>, sent: Outbound) -> Option<R
         let retries = world.wrong_with_models(ModelFault::RetriesADroppedCall);
         (world.stand_in, retries)
     };
+    if sent.late {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     let mut answer = send(address, &sent.body).await;
     if answer.is_none() && retries {
         answer = send(address, &sent.body).await;

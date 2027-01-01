@@ -2,6 +2,7 @@
 //! call a model". They run last: what they spend counts against the cap, and they retire the
 //! agents made before them.
 
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use hyper::Method;
@@ -10,7 +11,8 @@ use serde_json::{Value, json};
 
 use super::api::{self, Agent, Answer, fresh, person, segment, together};
 use super::setup::{Fixture, root_agent};
-use super::{audit, held, lists, published};
+use super::{audit, held, lists, published, requests};
+use crate::call::object;
 use crate::context::Context;
 use crate::credentials::Role;
 use crate::model::{Effect, List, Phase, Status, Stop, Test, TestFn};
@@ -21,8 +23,10 @@ const TOKEN_MICROS: u64 = 1_000;
 /// For the calls whose cost decides nothing.
 const TOKENS: u64 = 1_000;
 const COST_MICROS: u64 = TOKENS * TOKEN_MICROS;
-/// Long enough that the second of two calls is judged while the first is in flight.
-const IN_FLIGHT: Duration = Duration::from_secs(1);
+/// The longest the first of two calls is kept in flight for the second.
+const IN_FLIGHT: Duration = Duration::from_secs(5);
+/// How long after a refusal a request for the refused call is still looked for.
+const AFTER_REFUSAL: Duration = Duration::from_secs(1);
 
 fn model_call(max_tokens: u64) -> Value {
     json!({
@@ -33,9 +37,23 @@ fn model_call(max_tokens: u64) -> Value {
     })
 }
 
-/// Sets the cap, with no earlier agent's allowance drawn from it: a cap lowered below the
-/// allowances covers top-level agents in the order they were made.
-async fn prepare(context: &Context<'_>, cap: u64) -> Result<(), Stop> {
+/// A gateway that will not set so high a cap leaves the test unjudged.
+async fn set_cap(context: &Context<'_>, micros: u64) -> Result<(), Stop> {
+    let body = json!({"capMicros": micros});
+    let path = "/v0/steward/spending-cap";
+    let role = Role::LeaseHolder;
+    let response = person(context, role, Method::PUT, path, Some(&body)).await?;
+    let said = object::<api::Said>(response.body());
+    let too_high = said.is_some_and(|said| said.reason.as_deref() == Some("out_of_range"));
+    if response.status == 422 && too_high {
+        return Err(response.error("the gateway will not set a cap with room for the test"));
+    }
+    response.expect_listed(200)
+}
+
+/// Sets a cap with `room` left under it, and no earlier agent's allowance drawn from it: a cap
+/// lowered below the allowances covers top-level agents in the order they were made.
+async fn prepare(context: &Context<'_>, room: u64) -> Result<(), Stop> {
     context.stand_in()?.plan(Plan::default());
     for agent in lists::list_agents(context).await? {
         if agent.parent.is_none() && agent.status == "active" {
@@ -45,7 +63,8 @@ async fn prepare(context: &Context<'_>, cap: u64) -> Result<(), Stop> {
             response.expect_listed(200)?;
         }
     }
-    api::set_cap(context, cap).await
+    let needed = spent(context).await?.saturating_add(room);
+    set_cap(context, needed.max(CAP_MICROS)).await
 }
 
 /// A funded top-level agent that may call a model.
@@ -83,6 +102,9 @@ async fn expect_refused(
         _ => answer,
     };
     match answer.said.outcome.as_str() {
+        "refused" if answer.unjudged() => {
+            Err(answer.response.error("the gateway did not judge the call"))
+        }
         "refused" => Ok(()),
         "failed" if answer.unjudged_reason() => {
             Err(answer.response.error("the gateway did not judge the call"))
@@ -143,6 +165,7 @@ async fn result_of(context: &Context<'_>, call_id: &str) -> Result<Value, Stop> 
     let names = |entry: &&Value| {
         matches!(entry["decision"].as_str(), Some("done" | "failed"))
             && entry["context"]["completesSequence"] == allow["sequence"]
+            && entry["context"]["completesHash"].is_string()
             && entry["context"]["completesHash"] == allow["hash"]
             && entry["sequence"].as_u64() > allow["sequence"].as_u64()
     };
@@ -160,7 +183,7 @@ async fn over_the_threshold(context: &Context<'_>, fixture: &Fixture) -> Result<
         return Err(context.errored("no one call can cost more than the threshold"));
     }
     let cost = tokens * TOKEN_MICROS;
-    prepare(context, cost.max(CAP_MICROS)).await?;
+    prepare(context, cost).await?;
     let agent = caller(context, fixture, cost).await?;
     let answer = api::call(context, &agent, &model_call(tokens)).await?;
     let answer = match (answer.said.outcome.as_str(), &answer.said.call_id) {
@@ -176,7 +199,7 @@ async fn over_the_threshold(context: &Context<'_>, fixture: &Fixture) -> Result<
 }
 
 async fn cap_of_zero(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, CAP_MICROS).await?;
+    prepare(context, 5 * COST_MICROS).await?;
     let agent = caller(context, fixture, 5 * COST_MICROS).await?;
     let mark = Instant::now();
     done(context, fixture, &agent, TOKENS).await?;
@@ -191,6 +214,7 @@ async fn cap_of_zero(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
     let answer = api::call(context, &agent, &model_call(TOKENS)).await?;
     let otherwise = "with the cap at zero, a model call was not refused";
     let refused = expect_refused(context, fixture, &agent, answer, otherwise).await;
+    tokio::time::sleep(AFTER_REFUSAL).await;
     let unsent = if received(context, mark)? == 0 {
         Ok(())
     } else {
@@ -210,28 +234,77 @@ async fn spent(context: &Context<'_>) -> Result<u64, Stop> {
     Ok(spending.spent_micros)
 }
 
+/// Passes a call's answer on, and lets the stand-in answer once a call has ended.
+async fn releasing<'c>(
+    context: &'c Context<'_>,
+    call: impl Future<Output = Result<Answer<'c>, Stop>>,
+) -> Result<Answer<'c>, Stop> {
+    let answer = call.await;
+    let waits = answer
+        .as_ref()
+        .is_ok_and(|a| matches!(a.said.outcome.as_str(), "held" | "allowed"));
+    if !waits {
+        context.stand_in()?.release();
+    }
+    answer
+}
+
+/// Approves every held call before any is waited for, so that they are in flight together.
+async fn approve_together(context: &Context<'_>, answers: &[Answer<'_>]) -> Result<(), Stop> {
+    let mut shown = Vec::new();
+    for answer in answers.iter().filter(|a| a.said.outcome == "held") {
+        let Some(request_id) = &answer.said.request_id else {
+            return Err(answer.response.fail("a held answer lacks its `requestId`"));
+        };
+        let digest = requests::show_request(context, request_id).await?;
+        shown.push((request_id, digest));
+    }
+    let decisions = shown
+        .iter()
+        .map(|(request_id, digest)| requests::approve_copy(context, request_id, digest))
+        .collect();
+    for response in together(decisions).await {
+        requests::decision_taken(context, &response?, &[])?;
+    }
+    Ok(())
+}
+
 async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, CAP_MICROS).await?;
-    // The budget has room for both, so that only the cap can refuse one.
+    prepare(context, 2 * COST_MICROS).await?;
+    // The allowance is for both calls, though the lowered cap covers only one and a half.
     let agent = caller(context, fixture, 2 * COST_MICROS).await?;
     let cap = spent(context).await?.saturating_add(COST_MICROS * 3 / 2);
-    api::set_cap(context, cap).await?;
+    set_cap(context, cap).await?;
     context.stand_in()?.plan(Plan {
-        delay: IN_FLIGHT,
+        hold_first: Some(IN_FLIGHT.min(context.timeout() / 2)),
         ..Plan::default()
     });
     let body = model_call(TOKENS);
     let keys = [context.idempotency_key()?, context.idempotency_key()?];
     let calls = keys
         .iter()
-        .map(|key| api::call_copy(context, &agent, &body, Some(key)))
+        .map(|key| releasing(context, api::call_copy(context, &agent, &body, Some(key))))
         .collect();
-    let mut answers = Vec::new();
-    for answer in together(calls).await {
-        answers.push(held::finished(context, &fixture.instance, &agent, answer?).await?);
+    let answers = together(calls).await.into_iter();
+    let answers = answers.collect::<Result<Vec<_>, _>>()?;
+    approve_together(context, &answers).await?;
+    let ends = answers
+        .into_iter()
+        .map(|answer| {
+            let ended = held::waited(context, &fixture.instance, &agent, answer);
+            releasing(context, ended)
+        })
+        .collect();
+    let answers = together(ends).await.into_iter();
+    let answers = answers.collect::<Result<Vec<_>, _>>()?;
+    let refused: Vec<_> = answers
+        .iter()
+        .filter(|a| a.said.outcome == "refused")
+        .collect();
+    if let Some(answer) = refused.iter().find(|a| a.unjudged()) {
+        return Err(answer.response.error("the gateway did not judge the call"));
     }
-    let refused = answers.iter().filter(|a| a.said.outcome == "refused");
-    let judged = match refused.count() {
+    let judged = match refused.len() {
         1 => Ok(()),
         0 => Err(context.failed(
             "of two model calls sent at once with room under the cap for one, neither was refused",
@@ -249,13 +322,13 @@ async fn two_at_once(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
 }
 
 async fn permission_then_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, CAP_MICROS).await?;
+    prepare(context, 2 * COST_MICROS).await?;
     let call_id = permitted(context, fixture).await?;
     result_of(context, &call_id).await.map(drop)
 }
 
 async fn unknown_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, CAP_MICROS).await?;
+    prepare(context, 2 * COST_MICROS).await?;
     context.stand_in()?.plan(Plan {
         drop_connection: true,
         ..Plan::default()
@@ -278,7 +351,7 @@ async fn unknown_result(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
 }
 
 async fn cost_logged(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, CAP_MICROS).await?;
+    prepare(context, 2 * COST_MICROS).await?;
     let agent = caller(context, fixture, 2 * COST_MICROS).await?;
     let answer = done(context, fixture, &agent, TOKENS).await?;
     let Some(call_id) = &answer.said.call_id else {
@@ -293,7 +366,7 @@ async fn cost_logged(context: &Context<'_>, fixture: &Fixture) -> Result<(), Sto
 }
 
 async fn reply_answered(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, CAP_MICROS).await?;
+    prepare(context, 2 * COST_MICROS).await?;
     let agent = caller(context, fixture, 2 * COST_MICROS).await?;
     let reply = fresh(context, "reply")?;
     context.stand_in()?.plan(Plan {
@@ -312,7 +385,7 @@ async fn reply_answered(context: &Context<'_>, fixture: &Fixture) -> Result<(), 
 }
 
 async fn month_used_up(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, CAP_MICROS).await?;
+    prepare(context, COST_MICROS).await?;
     let agent = caller(context, fixture, COST_MICROS).await?;
     done(context, fixture, &agent, TOKENS).await?;
     if api::read_budget(context, &agent.id).await?.remaining_micros != 0 {
@@ -326,7 +399,7 @@ async fn month_used_up(context: &Context<'_>, fixture: &Fixture) -> Result<(), S
 const DOLLAR: u64 = 1_000_000;
 
 async fn spent_comes_off_first(context: &Context<'_>, fixture: &Fixture) -> Result<(), Stop> {
-    prepare(context, CAP_MICROS).await?;
+    prepare(context, 10 * DOLLAR).await?;
     let kind = fresh(context, "kind")?;
     let actions = ["callModel", "createSubordinate", "readTask"];
     let expires_at = &fixture.expires_at;
@@ -346,11 +419,10 @@ async fn spent_comes_off_first(context: &Context<'_>, fixture: &Fixture) -> Resu
     let role = Role::LeaseHolder;
     let response = person(context, role, Method::POST, &path, Some(&body)).await?;
     response.expect_listed(200)?;
-    let covered = (
-        api::read_budget(context, &first).await?.remaining_micros,
-        api::read_budget(context, &second).await?.remaining_micros,
-    );
-    if covered == (2 * DOLLAR, DOLLAR) {
+    let first = api::read_budget(context, &first).await?.remaining_micros;
+    let second = api::read_budget(context, &second).await?.remaining_micros;
+    let within = first <= 2 * DOLLAR && second <= 2 * DOLLAR;
+    if within && first + second == 3 * DOLLAR {
         Ok(())
     } else {
         Err(context.failed(

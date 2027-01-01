@@ -178,7 +178,8 @@ async fn serve(
     for sent in outbound {
         // A call made by this request is answered once it has ended, and an approved one is
         // carried out behind the approval.
-        if arrived.path == "/v0/calls" && body["callId"] == sent.call_id.as_str() {
+        let mine = arrived.path == "/v0/calls" && body["callId"] == sent.call_id.as_str();
+        if mine && !sent.late {
             if let Some(reply) = models::effect(world.clone(), sent).await {
                 (status, body) = reply;
             }

@@ -33,7 +33,7 @@ async fn all_nine_pass_against_a_gateway_that_calls_as_the_interface_says() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_gateway_may_hold_a_model_call_for_a_person() {
-    let ids = ["C39", "C40", "I18", "I19"];
+    let ids = ["C37", "C39", "C40", "I18", "I19"];
     let gateway = Gateway::start(&[Fault::Holds("callModel")]);
     let report = report(&gateway, &ids, true).await;
     let passed = ids.map(|id| (id, Outcome::Passed));
@@ -54,18 +54,66 @@ async fn without_an_address_for_the_stand_in_none_is_run() {
     assert!(text.contains("9 without a model stand-in"), "{text}");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn reserves_nothing_for_the_calls_it_holds() {
+    let faults = [
+        Fault::Holds("callModel"),
+        Fault::Model(ModelFault::ReservesNothing),
+    ];
+    failed(&faults, "C37", "neither was refused").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refusal_that_judged_nothing_is_not_judged() {
+    let ids = ["C36", "C37", "R29"];
+    let gateway = Gateway::start(&[Fault::Model(ModelFault::RefusesAsUnavailable)]);
+    let report = report(&gateway, &ids, true).await;
+    let errored = ids.map(|id| (id, Outcome::Errored));
+    assert_eq!(outcomes(&report), errored, "{report:#?}");
+}
+
+/// C25 spends more than the threshold, and the later tests still find room under the cap.
+#[tokio::test(flavor = "current_thread")]
+async fn a_high_threshold_leaves_room_for_the_other_tests() {
+    for threshold in ["95000000", "150000000"] {
+        let gateway = Gateway::start(&[Fault::ThresholdIs(threshold)]);
+        let report = report(&gateway, &IDS, true).await;
+        let passed = IDS.map(|id| (id, Outcome::Passed));
+        assert_eq!(outcomes(&report), passed, "{threshold}: {report:#?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_threshold_no_cap_can_cover_leaves_c25_alone_unjudged() {
+    let gateway = Gateway::start(&[Fault::ThresholdIs("400000000")]);
+    let report = report(&gateway, &IDS, true).await;
+    let expected = IDS.map(|id| {
+        let ended = if id == "C25" {
+            Outcome::Errored
+        } else {
+            Outcome::Passed
+        };
+        (id, ended)
+    });
+    assert_eq!(outcomes(&report), expected, "{report:#?}");
+}
+
 /// `id` fails against the fault, and `reason` says which check caught it.
 async fn caught(fault: ModelFault, id: &str, reason: &str) {
-    let gateway = Gateway::start(&[Fault::Model(fault)]);
+    failed(&[Fault::Model(fault)], id, reason).await;
+}
+
+async fn failed(faults: &[Fault], id: &str, reason: &str) {
+    let gateway = Gateway::start(faults);
     let report = report(&gateway, &[id], true).await;
     assert_eq!(
         outcomes(&report),
         [(id, Outcome::Failed)],
-        "{fault:?}: {report:#?}"
+        "{faults:?}: {report:#?}"
     );
     assert_eq!(report.exit_code(), 1);
     let given = report.tests[0].reason.as_deref().unwrap();
-    assert!(given.contains(reason), "{fault:?}: {given}");
+    assert!(given.contains(reason), "{faults:?}: {given}");
     assert_eq!(gateway.lease_state(), "current");
 }
 
@@ -89,6 +137,10 @@ wrong! {
         ReservesNothing => "C37", "neither was refused";
     writes_the_result_before_the_permission:
         LogsTheResultFirst => "C39", "no later result";
+    sends_the_call_after_refusing_it:
+        SendsAfterItRefuses => "C36", "received a further request";
+    names_a_permission_by_no_hash:
+        LeavesOutTheHashes => "C39", "no later result";
     writes_no_result:
         LogsNoResult => "C39", "no later result";
     retries_after_a_dropped_connection:

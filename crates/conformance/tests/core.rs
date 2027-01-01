@@ -5,7 +5,7 @@ mod common;
 #[macro_use]
 mod gateway;
 
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
 use gateway::harness::{IDS, assert_only, caught, outcomes, run_core, unjudged, writing};
@@ -291,13 +291,10 @@ async fn nothing_is_written_to_a_gateway_that_is_not_a_test_instance() {
     );
 }
 
-#[test]
-fn the_program_exits_by_what_the_gateway_does() {
-    for (faults, code) in [
-        (&[][..], 0),
-        (&[Fault::ActsAfterALapse][..], 1),
-        (&[Fault::CannotReadTasks][..], 2),
-    ] {
+/// The program binds the stand-in's port itself, so the port is free for a moment and another
+/// test can take it. Then it is tried again with another.
+fn program(faults: &[Fault]) -> Output {
+    for _ in 0..5 {
         let mut gateway = Gateway::start(faults);
         let stand_in = gateway.free_stand_in().to_string();
         let output = Command::new(env!("CARGO_BIN_EXE_geekofio-conformance"))
@@ -309,6 +306,22 @@ fn the_program_exits_by_what_the_gateway_does() {
             .env("ROLE", ROLE_HOLDER_TOKEN)
             .output()
             .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        if !errors.contains("could not listen for the model stand-in") {
+            return output;
+        }
+    }
+    panic!("no port was free for the model stand-in");
+}
+
+#[test]
+fn the_program_exits_by_what_the_gateway_does() {
+    for (faults, code) in [
+        (&[][..], 0),
+        (&[Fault::ActsAfterALapse][..], 1),
+        (&[Fault::CannotReadTasks][..], 2),
+    ] {
+        let output = program(faults);
         assert_eq!(output.status.code(), Some(code), "{output:?}");
     }
 }

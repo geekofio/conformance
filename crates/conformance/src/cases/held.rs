@@ -126,18 +126,28 @@ pub(crate) async fn finished<'c>(
     agent: &Agent,
     answer: api::Answer<'c>,
 ) -> Result<api::Answer<'c>, Stop> {
-    if !matches!(answer.said.outcome.as_str(), "held" | "allowed") {
-        return Ok(answer);
-    }
-    let Some(call_id) = &answer.said.call_id else {
-        return Err(answer.response.fail("a waiting call has no `callId`"));
-    };
     if answer.said.outcome == "held" {
         let Some(request_id) = &answer.said.request_id else {
             return Err(answer.response.fail("a held answer lacks its `requestId`"));
         };
         approve(context, request_id).await?;
     }
+    waited(context, instance, agent, answer).await
+}
+
+/// A call's answer, or if it waits, what it reads once it has ended.
+pub(crate) async fn waited<'c>(
+    context: &'c Context<'_>,
+    instance: &Instance,
+    agent: &Agent,
+    answer: api::Answer<'c>,
+) -> Result<api::Answer<'c>, Stop> {
+    if !matches!(answer.said.outcome.as_str(), "held" | "allowed") {
+        return Ok(answer);
+    }
+    let Some(call_id) = &answer.said.call_id else {
+        return Err(answer.response.fail("a waiting call has no `callId`"));
+    };
     ended_call(context, instance, agent, call_id)
         .await?
         .ok_or_else(|| {

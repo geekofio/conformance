@@ -160,12 +160,28 @@ impl World {
             entry["reason"] = answer["reason"].clone();
         }
         if self.wrong_with_models(ModelFault::LogsTheResultFirst) && at + 1 == self.log.len() {
-            self.log.pop();
-            self.append(entry);
-            self.append(allow);
+            self.result_first(entry);
         } else {
             self.append(entry);
         }
+    }
+
+    /// Writes the result before the permission, naming the sequence and hash the permission
+    /// then has. A hash cannot cover an entry that holds that hash, so the chain breaks here.
+    fn result_first(&mut self, mut result: Value) {
+        let mut allow = self.log.pop().unwrap_or_default();
+        let previous = self.last_hash();
+        let first = self.log.len() + 1;
+        allow["sequence"] = json!(first + 1);
+        allow["hash"] = json!(hash_of(&allow));
+        result["context"]["completesSequence"] = allow["sequence"].clone();
+        result["context"]["completesHash"] = allow["hash"].clone();
+        result["sequence"] = json!(first);
+        result["previousHash"] = json!(previous);
+        result["time"] = json!(self.now(Duration::ZERO));
+        result["hash"] = json!(hash_of(&result));
+        self.log.push(result);
+        self.log.push(allow);
     }
 
     pub(super) fn record_act(&mut self, act: &str, resource_type: &str, id: &str) {
@@ -199,6 +215,16 @@ impl World {
     fn listed(&self) -> Vec<Value> {
         let mut listed = self.log.clone();
         let at = listed.len() % 10;
+        if self.wrong_with_models(ModelFault::LeavesOutTheHashes) {
+            for entry in &mut listed {
+                if entry["action"] == "callModel" && entry["decision"] == "allow" {
+                    entry.as_object_mut().unwrap().remove("hash");
+                }
+                if let Some(context) = entry["context"].as_object_mut() {
+                    context.remove("completesHash");
+                }
+            }
+        }
         for fault in &self.faults {
             match fault {
                 Fault::Tampers(Tamper::Changes) if !listed.is_empty() => {

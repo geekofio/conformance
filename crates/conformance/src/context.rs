@@ -116,6 +116,11 @@ impl<'a> Context<'a> {
         let _ = self.record.note.set(text);
     }
 
+    /// How long one request to the gateway may take.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.agents.timeout()
+    }
+
     pub(crate) fn stand_in(&self) -> Result<&'a StandIn, Stop> {
         self.stand_in.ok_or_else(|| {
             self.errored("the test calls a model without declaring it; this is a bug in the suite")

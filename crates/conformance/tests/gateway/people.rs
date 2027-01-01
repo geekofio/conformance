@@ -300,6 +300,10 @@ impl World {
         if self.has(Fault::RefusesTheCap) {
             return Err(refused(403, "not_permitted"));
         }
+        // openapi.yaml's limit with no revenue collected.
+        if cap_micros > 300_000_000 {
+            return Err(refused(422, "out_of_range"));
+        }
         self.cap = Some(cap_micros);
         Ok(self.spending())
     }

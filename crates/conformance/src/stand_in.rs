@@ -22,7 +22,9 @@ const MAX_REQUEST_BYTES: usize = 1 << 20;
 pub(crate) struct Plan {
     /// The request's `maxTokens` if none is given.
     pub(crate) output_tokens: Option<u64>,
-    pub(crate) delay: Duration,
+    /// The first request is answered once a second has arrived, on `release`, or after this
+    /// long.
+    pub(crate) hold_first: Option<Duration>,
     /// The request is read whole and the connection closed with no answer.
     pub(crate) drop_connection: bool,
     /// The text of the reply.
@@ -33,6 +35,9 @@ pub(crate) struct Plan {
 struct State {
     plan: Plan,
     arrivals: Vec<Instant>,
+    /// How many had arrived when the plan was made.
+    before_plan: usize,
+    released: bool,
 }
 
 /// Serves until it is dropped.
@@ -61,7 +66,15 @@ impl StandIn {
     }
 
     pub(crate) fn plan(&self, plan: Plan) {
-        lock(&self.state).plan = plan;
+        let mut state = lock(&self.state);
+        state.before_plan = state.arrivals.len();
+        state.released = false;
+        state.plan = plan;
+    }
+
+    /// Lets a held request be answered.
+    pub(crate) fn release(&self) {
+        lock(&self.state).released = true;
     }
 
     /// How long after `mark` each later request arrived.
@@ -92,6 +105,20 @@ async fn accept(listener: TcpListener, state: Arc<Mutex<State>>) {
     }
 }
 
+async fn held(state: &Mutex<State>, bound: Duration) {
+    let since = Instant::now();
+    while since.elapsed() < bound {
+        let over = {
+            let state = lock(state);
+            state.released || state.arrivals.len() > state.before_plan + 1
+        };
+        if over {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn reply(status: u16, body: String) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from(body)));
     *response.status_mut() = hyper::StatusCode::from_u16(status).unwrap_or_default();
@@ -110,14 +137,17 @@ async fn answer(
     if request.method() != Method::POST || request.uri().path() != "/v0/model" {
         return Ok(reply(404, String::new()));
     }
-    let plan = {
+    let (plan, first) = {
         let mut state = lock(&state);
         state.arrivals.push(Instant::now());
-        state.plan.clone()
+        let first = state.arrivals.len() == state.before_plan + 1;
+        (state.plan.clone(), first)
     };
     let body = Limited::new(request.into_body(), MAX_REQUEST_BYTES);
     let body = body.collect().await.map_err(io::Error::other)?.to_bytes();
-    tokio::time::sleep(plan.delay).await;
+    if let Some(bound) = plan.hold_first.filter(|_| first) {
+        held(&state, bound).await;
+    }
     if plan.drop_connection {
         return Err(io::Error::other("closed with no answer"));
     }
@@ -173,12 +203,9 @@ mod tests {
 
         stand_in.plan(Plan {
             output_tokens: Some(4),
-            delay: Duration::from_millis(200),
             ..Plan::default()
         });
-        let asked = Instant::now();
         assert!(send(address).await.contains(r#""outputTokens":4"#));
-        assert!(asked.elapsed() >= Duration::from_millis(200));
 
         stand_in.plan(Plan {
             drop_connection: true,
@@ -187,5 +214,36 @@ mod tests {
         assert_eq!(send(address).await, "");
 
         assert_eq!(stand_in.arrived_since(mark).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn holds_the_first_request_until_a_second_a_release_or_the_bound() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stand_in = StandIn::start(&listener).unwrap();
+        let hold = |bound| {
+            stand_in.plan(Plan {
+                hold_first: Some(bound),
+                ..Plan::default()
+            });
+            Instant::now()
+        };
+        let short = Duration::from_millis(200);
+        let long = Duration::from_secs(20);
+
+        let asked = hold(short);
+        send(address).await;
+        assert!(asked.elapsed() >= short);
+
+        let asked = hold(long);
+        tokio::join!(send(address), send(address));
+        assert!(asked.elapsed() < long);
+
+        let asked = hold(long);
+        tokio::join!(send(address), async {
+            tokio::time::sleep(short).await;
+            stand_in.release();
+        });
+        assert!(asked.elapsed() >= short && asked.elapsed() < long);
     }
 }
